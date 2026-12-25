@@ -1,0 +1,47 @@
+{
+  "name": "vlot",
+  "version": "1.0.0",
+  "description": "Speak Dutch again: talk about real articles and podcasts, get corrected, and see your weak words come back.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node --disable-warning=ExperimentalWarning server/index.ts",
+    "dev": "node --disable-warning=ExperimentalWarning --watch server/index.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "setup:local": "node --disable-warning=ExperimentalWarning scripts/setup-local.ts",
+    "check": "node --disable-warning=ExperimentalWarning scripts/check.ts",
+    "typecheck": "tsc -p tsconfig.json && tsc -p web/tsconfig.json",
+    "test": "VLOT_IGNORE_ENV_FILE=1 DATA_DIR=test/.data node --disable-warning=ExperimentalWarning --test test/*.test.ts",
+    "test:e2e": "node test/e2e/run.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
+    "@hono/node-server": "^2.2.0",
+    "@mozilla/readability": "^0.6.0",
+    "fast-xml-parser": "^5.12.2",
+    "hono": "^5.0.5",
+    "jsdom": "^29.1.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "sherpa-onnx-node": "1.13.8",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@fontsource-variable/literata": "^5.3.1",
+    "@fontsource-variable/schibsted-grotesk": "^5.3.1",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.4.0",
+    "playwright-core": "^1.66.1",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

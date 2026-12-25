@@ -1,0 +1,11 @@
+node_modules/
+models/
+data/
+data-*/
+.env
+.runtime/
+web/dist/
+.DS_Store
+test/e2e/out/
+test/.data/
+.claude/

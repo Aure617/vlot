@@ -1,0 +1,10 @@
+node_modules
+models
+data
+data-*
+.env
+.runtime
+web/dist
+test
+.git
+.DS_Store
