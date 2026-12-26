@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { addCard, addSessionCost, countWords, getResource, getSession, markUsed, settings, startCard, updateSession } from "../db.ts";
+import { addCard, addSessionCost, askable, countWords, getResource, getSession, markUsed, settings, startCard, updateSession } from "../db.ts";
 import { askJson, textModel, TextUnavailable, type Ask } from "../text/llm.ts";
 import { BELGIAN_DUTCH, NATIVE } from "./belgian.ts";
 import { fixes, lines, rank, type Fix, type Line } from "./correct.ts";
@@ -89,7 +89,7 @@ export async function analyse(sessionId: number) {
   const resource = session.resourceId ? getResource(session.resourceId) : null;
   const points = resource?.prepared?.keyPoints ?? [];
   const spoken = yours.map((t) => t.text).join(" \n ");
-  const words = resource?.cards ?? [];
+  const words = (resource?.cards ?? []).filter(askable);
 
   try {
     const model = await textModel();

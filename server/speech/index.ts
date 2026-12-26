@@ -41,7 +41,13 @@ export async function speak(text: string, slow = false): Promise<Int16Array> {
 
 /** Podcasts and videos. Without local models the audio is sent in four-minute pieces. */
 export async function transcribeMedia(pcm16k: Int16Array, onProgress: (share: number) => void): Promise<Segment[]> {
-  if (localSpeechReady()) return transcribeLong(pcm16k, transcribeNative, onProgress);
+  if (localSpeechReady()) {
+    return transcribeLong(pcm16k, async (piece) => {
+      const quick = await transcribeNative(piece);
+      // The fast model knows many languages and now and then slips into another alphabet. The slower one only writes Dutch.
+      return /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(quick) ? (await transcribeLocal(piece)) || quick : quick;
+    }, onProgress);
+  }
   if (!cloudSpeechReady()) throw new SpeechUnavailable();
   const step = 16000 * 240;
   const out: Segment[] = [];

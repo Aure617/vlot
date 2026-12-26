@@ -1,3 +1,4 @@
+import type { Segment } from "../../shared/types.ts";
 import { Readability } from "@mozilla/readability";
 import { JSDOM, VirtualConsole } from "jsdom";
 import { getText, ImportError } from "./net.ts";
@@ -64,6 +65,24 @@ export function youtubeId(link: string): string | null {
   } catch {
     return null;
   }
+}
+
+const STAMP = /^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b(?:[.,]\d+)?\s*(?:-->.*)?/;
+/** The lines of a pasted transcript with the moment each is spoken, or nothing when it shows no times. */
+export function timedLines(raw: string): Segment[] {
+  const out: Segment[] = [];
+  for (const line of raw.replace(/\r/g, "").split("\n")) {
+    const at = STAMP.exec(line);
+    if (at) out.push({ start: Number(at[1] ?? 0) * 3600 + Number(at[2]) * 60 + Number(at[3]), end: 0, text: "" });
+    const text = cleanTranscript(`0:00\n0:00 ${at ? line.slice(at[0].length) : line}`);
+    const last = out.at(-1);
+    if (last && text) last.text = `${last.text} ${text}`.trim();
+  }
+  const said = out.filter((s) => s.text);
+  // Times that jump back belong to something else, such as an article with a programme in it.
+  if (said.length < 3 || said.some((s, i) => i > 0 && s.start < said[i - 1]!.start)) return [];
+  said.forEach((s, i) => (s.end = said[i + 1]?.start ?? s.start + 5));
+  return said;
 }
 
 /** Cleans a transcript pasted from YouTube: drops the timestamps, joins the lines. Other pasted text keeps its paragraphs. */

@@ -16,10 +16,10 @@ export const LESSON = {
   level: "B1",
   key_points: ["De NMBS laat meer treinen rijden in het weekend.", "Vooral de lijn naar de kust wordt drukker.", "De vakbonden vragen meer personeel."],
   words: [
-    { term: "de dienstregeling", translation: "l'horaire", example: "De nieuwe dienstregeling start in januari.", example_translation: "Le nouvel horaire commence en janvier.", note: "" },
-    { term: "aanwerven", translation: "recruter", example: "De NMBS wil duizend mensen aanwerven.", example_translation: "La SNCB veut recruter mille personnes.", note: "Aux Pays-Bas : aannemen." },
-    { term: "vertraging", translation: "retard", example: "De trein heeft tien minuten vertraging.", example_translation: "Le train a dix minutes de retard.", note: "" },
-    { term: "klagen over", translation: "se plaindre de", example: "Reizigers klagen over de prijs.", example_translation: "Les voyageurs se plaignent du prix.", note: "" },
+    { kind: "noun", term: "de dienstregeling", translation: "l'horaire", example: "De nieuwe dienstregeling start in januari.", example_translation: "Le nouvel horaire commence en janvier.", note: "" },
+    { kind: "verb", term: "aanwerven", translation: "recruter", example: "De NMBS wil duizend mensen aanwerven.", example_translation: "La SNCB veut recruter mille personnes.", note: "Aux Pays-Bas : aannemen." },
+    { kind: "noun", term: "vertraging", translation: "retard", example: "De trein heeft tien minuten vertraging.", example_translation: "Le train a dix minutes de retard.", note: "" },
+    { kind: "verb", term: "klagen over", translation: "se plaindre de", example: "Reizigers klagen over de prijs.", example_translation: "Les voyageurs se plaignent du prix.", note: "" },
   ],
   questions: ["Hoe vaak neem jij de trein?", "Wat zou jij verbeteren?"],
   debate: { statement: "Het openbaar vervoer moet gratis zijn.", for: ["Minder auto's."], against: ["Het kost te veel."] },
@@ -243,11 +243,22 @@ export async function startMock(): Promise<Mock> {
       }
       if (path === "/podcast.xml") {
         res.writeHead(200, { "content-type": "application/rss+xml" });
-        return res.end(`<?xml version="1.0"?><rss version="2.0"><channel><title>Het Testkwartier</title><item><title>De trein, alweer te laat!</title><enclosure url="${m.url}/episode.wav" type="audio/wav" length="1"/></item></channel></rss>`);
+        return res.end(`<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Het Testkwartier</title><itunes:image href="${m.url}/show.jpg"/><item><title>De trein, alweer te laat!</title><link>${m.url}/article</link><itunes:duration>250</itunes:duration><enclosure url="${m.url}/episode.wav" type="audio/wav" length="1"/></item></channel></rss>`);
       }
       if (path === "/episode.wav") {
         res.writeHead(200, { "content-type": "audio/wav" });
         return res.end(wav(tone(250, 16000), 16000));
+      }
+      /* ---- A YouTube channel, and a site that only announces its feed ---- */
+      if (path === "/feeds/videos.xml") {
+        if (!(req.url ?? "").endsWith("?channel_id=UCtestzender")) return json(404, {});
+        const entry = (id: string, title: string, link: string) => `<entry><id>yt:video:${id}</id><title>${title}</title><link rel="alternate" href="${link}"/><published>2026-12-25T08:00:00+00:00</published><media:group><media:thumbnail url="https://i.ytimg.com/vi/${id}/hq.jpg"/><media:description>Over de trein.</media:description></media:group></entry>`;
+        res.writeHead(200, { "content-type": "text/xml" });
+        return res.end(`<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom" xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/"><title>Testzender</title>${entry("short000001", "Kort", "https://www.youtube.com/shorts/short000001")}${entry("written0001", "Met ondertitels", "https://www.youtube.com/watch?v=written0001")}</feed>`);
+      }
+      if (path === "/site") {
+        res.writeHead(200, { "content-type": "text/html" });
+        return res.end('<html><head><link rel="alternate" type="application/rss+xml" title="Nieuws" href="/feed.xml?a=1&amp;b=2"></head><body>Krant</body></html>');
       }
       if (path === "/feed.xml") {
         res.writeHead(200, { "content-type": "application/rss+xml" });

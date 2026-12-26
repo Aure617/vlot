@@ -4,7 +4,7 @@ import { config } from "../config.ts";
 import { addResource, countWords, findByUrl, updateResource } from "../db.ts";
 import { prepare } from "../lesson/prepare.ts";
 import { transcribeMedia } from "../speech/index.ts";
-import { cleanTranscript, importArticle, isYoutube, youtubeId } from "./article.ts";
+import { cleanTranscript, importArticle, isYoutube, timedLines, youtubeId } from "./article.ts";
 import { decode, download, mediaType } from "./media.ts";
 import { get, ImportError } from "./net.ts";
 import { readVideo } from "./youtube.ts";
@@ -12,14 +12,15 @@ import type { Segment } from "../../shared/types.ts";
 
 const code = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
-export async function fromLink(link: string): Promise<number> {
+/** The title and source are known already when it comes from a source he follows. */
+export async function fromLink(link: string, title = "", source = ""): Promise<number> {
   const video = youtubeId(link);
   if (video) {
     // One address per video, whatever the link carries along (a start time, a playlist).
     const url = `https://www.youtube.com/watch?v=${video}`;
     const known = findByUrl(url);
     if (known) return known;
-    const id = addResource({ kind: "youtube", title: "YouTube", source: "YouTube", url, youtubeId: video, status: "importing" });
+    const id = addResource({ kind: "youtube", title: title || "YouTube", source: source || "YouTube", url, youtubeId: video, status: "importing" });
     void watch(id, video);
     return id;
   }
@@ -27,11 +28,11 @@ export async function fromLink(link: string): Promise<number> {
   const url = URL.canParse(link) ? new URL(link) : null;
   if (!url || !/^https?:$/.test(url.protocol)) throw new ImportError("bad-link");
   if (mediaType(url.pathname)) return fromAudioLink(link, decodeURIComponent(path.basename(url.pathname)), url.hostname);
-  const id = addResource({ kind: "article", title: url.hostname.replace(/^www\./, ""), source: url.hostname, url: link, status: "importing" });
+  const id = addResource({ kind: "article", title: title || url.hostname.replace(/^www\./, ""), source: source || url.hostname, url: link, status: "importing" });
   void (async () => {
     try {
       const a = await importArticle(link);
-      updateResource(id, { title: a.title, source: a.source, text: a.text });
+      updateResource(id, { title: a.title, source: source || a.source, text: a.text });
       await prepare(id);
     } catch (e) {
       updateResource(id, { status: "error", error: code(e) });
@@ -78,7 +79,8 @@ export function fromText(title: string, text: string): number {
 export function addTranscript(id: number, text: string) {
   const clean = cleanTranscript(text);
   if (countWords(clean) < 30) throw new ImportError("too-short");
-  updateResource(id, { text: clean, status: "preparing", error: null });
+  const segments = paragraphs(timedLines(text));
+  updateResource(id, { text: segments.length ? segments.map((s) => s.text).join("\n") : clean, ...(segments.length ? { segments } : {}), status: "preparing", error: null });
   void prepare(id);
 }
 
@@ -101,8 +103,10 @@ export function paragraphs(list: Segment[]): Segment[] {
   for (const s of list) {
     const last = out.at(-1);
     const full = last && last.end - last.start >= 12 && /[.!?…]["”']?$/.test(last.text);
-    if (!last || full || last.end - last.start >= 30 || s.start - last.end > 4) out.push({ ...s });
+    const cue = { start: s.start, end: s.end, words: s.text.split(/\s+/).filter(Boolean).length };
+    if (!last || full || last.end - last.start >= 30 || s.start - last.end > 4) out.push({ ...s, cues: [cue] });
     else {
+      last.cues!.push(cue);
       last.text += ` ${s.text}`;
       last.end = s.end;
     }

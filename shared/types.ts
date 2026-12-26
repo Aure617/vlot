@@ -24,20 +24,31 @@ export interface Settings {
   openaiVoice: string;
   textProvider: TextProviderId | "auto";
   textModel: string;
-  feeds: string[];
+  sources: Source[];
 }
 
 export type TextProviderId = "anthropic" | "openrouter" | "gemini" | "openai" | "ollama";
 
 export type ResourceKind = "article" | "text" | "audio" | "youtube";
-export interface Show { title: string; author: string; feed: string }
+
+/** A news site, podcast or YouTube channel the learner follows. */
+export type SourceKind = "news" | "podcast" | "youtube";
+export interface Source { kind: SourceKind; title: string; /** Where its news comes from. */ feed: string; image: string | null }
+
+export interface Show { title: string; author: string; feed: string; image: string | null }
 export type PodcastFound =
   | { kind: "shows"; shows: Show[] }
-  | { kind: "show"; title: string; episodes: Episode[] }
+  | { kind: "show"; title: string; feed: string; image: string | null; episodes: Episode[] }
   | { kind: "episode"; show: string; episode: Episode };
 export type ResourceStatus = "importing" | "preparing" | "ready" | "error";
 
-export interface Segment { start: number; end: number; text: string }
+export interface Segment {
+  start: number;
+  end: number;
+  text: string;
+  /** When each breath inside this paragraph starts and ends, and how many words it holds. */
+  cues?: { start: number; end: number; words: number }[];
+}
 
 export interface Prepared {
   summary: string;
@@ -60,6 +71,8 @@ export interface ResourceSummary {
   duration: number | null;
   createdAt: string;
   sessions: number;
+  /** Words and sentences the learner saved from it. */
+  saves: number;
 }
 
 export interface Resource extends ResourceSummary {
@@ -72,6 +85,26 @@ export interface Resource extends ResourceSummary {
 }
 
 export type CardKind = "word" | "mistake";
+export type WordKind = "noun" | "verb" | "adjective" | "adverb" | "expression" | "sentence" | "other" | "";
+
+export interface Grammar {
+  article: "de" | "het" | null;
+  /** The forms are empty for regular verbs. */
+  verb: { regular: boolean; past: string; participle: string } | null;
+}
+
+/** Where a word comes from. */
+export interface CardSource {
+  id: number;
+  title: string;
+  source: string;
+  kind: ResourceKind;
+  /** The words as they stand in that text. */
+  quote: string;
+  sentence: string;
+  /** False when the lesson suggested the word and the learner did not save it. */
+  saved: boolean;
+}
 
 export interface Card {
   id: number;
@@ -83,6 +116,14 @@ export interface Card {
   example: string;
   exampleTranslation: string;
   note: string;
+  wordKind: WordKind;
+  grammar: Grammar;
+  /** Saved by the learner, not only suggested by a lesson. */
+  saved: boolean;
+  /** The translation is still on its way. */
+  pending: boolean;
+  sources: CardSource[];
+  createdAt: string;
   resourceId: number | null;
   due: string | null;
   interval: number;
@@ -173,7 +214,17 @@ export interface Status {
   paidMinutesLeft: number | null;
 }
 
-export interface Suggestion { title: string; url: string; source: string; summary: string; date: string | null; image: string | null }
+export interface Suggestion {
+  title: string;
+  url: string;
+  /** The sound file of a podcast episode. */
+  audio: string | null;
+  duration: string;
+  summary: string;
+  date: string | null;
+  image: string | null;
+}
+export interface SourceNews { source: Source; items: Suggestion[]; error: string | null }
 export interface Episode { title: string; url: string; date: string | null; duration: string; summary: string }
 
 export interface Progress {
@@ -213,9 +264,12 @@ export type ServerMessage =
   | { type: "ended"; reason: "you" | "time" | "budget" | "error" };
 
 /** What the reader gets back when he taps a word or highlights a passage. */
-export interface Lookup { term: string; translation: string; example: string; example_translation: string; note: string }
+export interface Lookup { kind: WordKind; grammar: Grammar; term: string; translation: string; example: string; example_translation: string; note: string }
 export interface Pair { dutch: string; translation: string }
 export interface Examples { examples: Pair[]; combinations: Pair[] }
 export interface Translation { translation: string; expressions: Pair[] }
 /** Longest passage he can have translated at once, in characters. */
 export const MAX_PASSAGE = 700;
+/** Longest passage he can save, and the most words that still make a fair spoken exercise. */
+export const MAX_SAVED = 500;
+export const MAX_SPOKEN_WORDS = 15;

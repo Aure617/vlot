@@ -46,7 +46,7 @@ test("other websites cannot use the app", async () => {
 
 test("bad input gets a clear answer instead of a crash", async () => {
   assert.equal((await app.call("PUT", "/settings", { patience: 99 })).status, 400);
-  assert.equal((await app.call("PUT", "/settings", { feeds: ["file:///etc/passwd"] })).status, 400);
+  assert.equal((await app.call("PUT", "/settings", { sources: [{ kind: "news", title: "x", feed: "file:///etc/passwd", image: null }] })).status, 400);
   assert.equal((await app.call("POST", "/resources", { text: "Te kort." })).data.error, "too-short");
   assert.equal((await app.call("POST", "/resources", { url: "javascript:alert(1)" })).status, 422);
   assert.equal((await app.call("GET", "/resources/999")).status, 404);
@@ -67,11 +67,63 @@ test("a link becomes a lesson with words", async () => {
   assert.equal(ask.provider.data_collection, "deny");
 });
 
-test("suggestions come from the chosen feeds, and a dead feed does not hide the rest", async () => {
-  await app.call("PUT", "/settings", { feeds: [`${mock.url}/feed.xml`, `${mock.url}/missing.xml`] });
-  const { data } = await app.call("GET", "/suggestions");
-  assert.equal(data.items[0].title, "Meer treinen in het weekend");
-  assert.equal(data.failed.length, 1);
+const newsOf = async (feed: string) => (await app.call("GET", `/news?feed=${encodeURIComponent(feed)}`)).data;
+test("each source brings its own news, and a dead one says so", async () => {
+  const sources = ["feed.xml", "missing.xml"].map((f) => ({ kind: "news", title: f, feed: `${mock.url}/${f}`, image: null }));
+  await app.call("PUT", "/settings", { sources });
+  assert.equal((await newsOf(`${mock.url}/feed.xml`)).items[0].title, "Meer treinen in het weekend");
+  const dead = await newsOf(`${mock.url}/missing.xml`);
+  assert.equal(dead.items.length, 0);
+  assert.ok(dead.error);
+  assert.equal((await app.call("GET", `/news?feed=${encodeURIComponent("http://169.254.169.254/")}`)).status, 404, "only followed sources are fetched");
+});
+
+const inLesson = async () => (await app.call("GET", `/resources/${lesson.id}`)).data.cards as any[];
+test("words carry their article and their forms", async () => {
+  const [byName] = [new Map((await inLesson()).map((c) => [c.back, c]))];
+  assert.deepEqual([...byName.keys()].sort(), ["aanwerven", "de dienstregeling", "de vertraging", "klagen over"], "the missing article is added");
+  assert.deepEqual(byName.get("aanwerven").grammar.verb, { regular: false, past: "wierf aan, wierven aan", participle: "aangeworven" });
+  assert.equal(byName.get("klagen over").grammar.verb.regular, true);
+  assert.equal(byName.get("de vertraging").grammar.article, "de");
+  assert.equal(byName.get("de vertraging").saved, false, "a suggestion is not a saved word");
+});
+
+test("a saved word knows every text it comes from, and one text can let it go", async () => {
+  const word = { kind: "word", front: "le syndicat", back: "de vakbond", wordKind: "noun", quote: "vakbonden", sentence: "De vakbonden reageren tevreden.", resourceId: lesson.id };
+  const { data: first } = await app.call("POST", "/cards", word);
+  assert.deepEqual([first.saved, first.sources.length, first.sources[0].quote], [true, 1, "vakbonden"]);
+  const { data: other } = await app.call("POST", "/resources", { title: "Staking", text: "De vakbond kondigt een nieuwe staking aan voor volgende week. ".repeat(6) });
+  await app.until(`/resources/${other.id}`, (r) => r.status === "ready" || r.status === "error");
+  const { data: again } = await app.call("POST", "/cards", { ...word, front: "syndicat", quote: "vakbond", resourceId: other.id });
+  assert.equal(again.id, first.id, "the same word is one card");
+  assert.deepEqual(again.sources.map((s: any) => [s.id, s.quote]), [[lesson.id, "vakbonden"], [other.id, "vakbond"]]);
+  const saves = async (id: number) => (await app.call("GET", "/resources")).data.find((r: any) => r.id === id).saves;
+  assert.equal(await saves(other.id), 1);
+  await app.call("DELETE", `/cards/${first.id}?from=${other.id}`);
+  assert.equal(await saves(other.id), 0);
+  const left = (await app.call("GET", "/cards")).data.find((c: any) => c.id === first.id);
+  assert.deepEqual([left.saved, left.sources.length], [true, 1], "it stays where else it was saved");
+  await app.call("DELETE", `/resources/${other.id}`);
+
+  const suggested = (await inLesson()).find((c) => c.back === "de dienstregeling");
+  await app.call("POST", `/cards/${suggested.id}/save`, { resourceId: lesson.id });
+  assert.equal((await inLesson()).find((c) => c.id === suggested.id).saved, true);
+  await app.call("DELETE", `/cards/${suggested.id}?from=${lesson.id}`);
+  const back = (await inLesson()).find((c) => c.id === suggested.id);
+  assert.deepEqual([back.saved, back.due], [false, null], "a word of the lesson becomes a suggestion again");
+});
+
+test("what was just heard is kept at once and translated afterwards", async () => {
+  const text = "De vakbonden reageren tevreden, maar vragen ook meer personeel.";
+  const { data } = await app.call("POST", `/resources/${lesson.id}/clip`, { text });
+  assert.deepEqual([data.back, data.wordKind, data.saved, data.sources[0].quote], [text, "sentence", true, text]);
+  const cards = await app.until("/cards", (list) => list.find((c: any) => c.id === data.id)?.front);
+  assert.equal(cards.find((c: any) => c.id === data.id).front, "Les syndicats demandent plus de personnel.");
+  assert.equal((await app.call("POST", `/resources/${lesson.id}/clip`, { text })).data.id, data.id, "twice the same moment is one card");
+  assert.equal((await app.call("POST", `/resources/${lesson.id}/clip`, { text: "x".repeat(501) })).status, 400);
+  const long = (await app.call("POST", `/resources/${lesson.id}/clip`, { text: "woord ".repeat(30).trim() })).data;
+  assert.equal(long.due, null, "a long passage is not asked aloud");
+  for (const id of [data.id, long.id]) await app.call("DELETE", `/cards/${id}`);
 });
 
 test("Google voice, tap to talk: full conversation, reconnection, then corrections", async () => {
@@ -109,7 +161,7 @@ test("Google voice, tap to talk: full conversation, reconnection, then correctio
   assert.match(s.feedback.mistakes[0].why, /le verbe passe avant le sujet/);
   assert.equal(s.feedback.upgrades.length, 0, "a quote he never said is dropped");
   assert.deepEqual(s.feedback.covered.length, 1);
-  assert.ok(s.feedback.wordsUsed.includes("vertraging"));
+  assert.ok(s.feedback.wordsUsed.includes("de vertraging"));
   assert.ok(s.cost > 0 && s.cost < 0.05);
   assert.ok(s.yourSeconds > 3 && s.yourSeconds < 5, `spoke ${s.yourSeconds} s`);
   assert.equal(s.recording, undefined, "file paths stay on the server");

@@ -2,13 +2,25 @@
 
 ## Une séance, 20 à 30 minutes
 
-1. **Choisissez un support.** Collez un lien : article, vidéo YouTube, podcast Apple ou Spotify. Ou tapez le nom d'un podcast, ou prenez un article proposé.
-2. **Lisez ou écoutez.** Touchez un mot pour voir son sens et d'autres exemples, ou surlignez une phrase pour la traduire. Pour une vidéo ou un podcast, écoutez d'abord sans le texte.
+1. **Choisissez un support.** Collez un lien : article, vidéo YouTube, podcast Apple ou Spotify. Ou tapez le nom d'un podcast, ou prenez une nouveauté de vos sources.
+2. **Lisez ou écoutez.** Touchez un mot pour voir son sens et d'autres exemples, ou surlignez une phrase pour la traduire. Ce que vous ajoutez reste marqué dans le texte et s'affiche à droite. Pour une vidéo ou un podcast, écoutez d'abord sans le texte.
 3. **Dites les mots à voix haute.** Le français s'affiche, vous répondez en néerlandais.
 4. **Parlez avec Nathalie.** Commencez par « Raconter », puis « Discuter » ou « Débattre » quand vous êtes à l'aise.
 5. **Redites vos phrases corrigées** avant de partir. C'est l'étape la plus utile.
 
 Le lendemain, les mots oubliés et vos fautes reviennent dans « Révisions ».
+
+## Vos mots et vos supports
+
+- **Pendant l'écoute**, touchez « Garder les 10 dernières secondes » ou la touche S : la phrase est enregistrée, marquée dans le texte et traduite, sans arrêter la lecture. La durée se règle juste à côté.
+- **Supports** : tout ce que vous avez ajouté, avec la source, la date et le nombre de mots gardés.
+- **Mon thésaurus** : tous vos mots et phrases enregistrés, avec recherche, tri et lien vers le texte d'origine. Le « Quiz au hasard » en tire le nombre que vous voulez.
+- Chaque nom indique **de** ou **het**. Chaque verbe indique s'il est régulier et, sinon, son passé et son participe. Touchez un mot pour voir ses exemples.
+- Les deux boutons « A » règlent la taille du texte.
+
+## Vos sources
+
+Dans « Réglages », « Mes sources », collez le lien d'un site d'actualité, d'un podcast (Apple Podcasts, Spotify, flux RSS) ou d'une chaîne YouTube, ou tapez le nom d'un podcast. Les nouveautés arrivent sur la page « Aujourd'hui », rangées par source. Un épisode s'ouvre avec le son et son texte.
 
 ## Pendant la conversation
 

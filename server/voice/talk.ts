@@ -82,7 +82,7 @@ export class Talk implements Host {
       return;
     }
     const resource = session.resourceId ? getResource(session.resourceId) : null;
-    this.#words = resource?.cards ?? [];
+    this.#words = (resource?.cards ?? []).filter((c) => c.back.split(" ").length <= 6);
     const model = await textModel();
     const options: EngineOptions = {
       turnStyle: this.#style, patience: s.patience, slow: s.slowSpeech,

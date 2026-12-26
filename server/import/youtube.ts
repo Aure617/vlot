@@ -83,6 +83,16 @@ async function run(args: string[], minutes = 2): Promise<{ stdout: string; stder
   }
 }
 
+/** The channel behind any link to it: its page, its short name or one of its videos. */
+export async function channelOf(link: string): Promise<{ id: string; title: string; image: string | null }> {
+  await haveTool();
+  const { stdout } = await run(["-J", "--flat-playlist", "--playlist-items", "1", "--ignore-no-formats-error", "--", link]);
+  const c = JSON.parse(stdout) as { channel_id?: string; channel?: string; uploader?: string; title?: string; thumbnails?: { id?: string; url?: string; width?: number; height?: number }[] };
+  if (!c.channel_id) throw new ImportError("yt-not-channel");
+  const face = c.thumbnails?.find((t) => t.id === "avatar_uncropped") ?? c.thumbnails?.find((t) => t.width && t.width === t.height);
+  return { id: c.channel_id, title: c.channel ?? c.uploader ?? c.title ?? "YouTube", image: face?.url ?? null };
+}
+
 /* ---- The video ---- */
 
 interface Info {

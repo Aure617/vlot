@@ -49,6 +49,22 @@ export function usesTerm(term: string, text: string): boolean {
   });
 }
 
+/** How a dictionary form appears in a text ("de vakbond": "vakbonden"), or an empty string. `forms` are other ways the word can look. */
+export function quoteOf(term: string, text: string, forms: string[] = []): string {
+  const words = text.split(/\s+/).filter(Boolean);
+  const plain = words.map(normalise);
+  const wanted = tokens(term.replace(/\(.*?\)/g, " ").replace(/^(de|het|een|zich)\s+/i, ""));
+  if (!wanted.length) return "";
+  const at = plain.findIndex((_, i) => wanted.every((w, j) => plain[i + j] === w));
+  const cut = (i: number, n: number) => words.slice(i, i + n).join(" ").replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+  if (at >= 0) return cut(at, wanted.length);
+  if (wanted.length > 1) return "";
+  const others = new Set(forms.flatMap(tokens).filter((f) => f.length > 2));
+  const root = stem(wanted[0]!);
+  const near = plain.findIndex((w) => others.has(w) || (w.length > 3 && (alike(stem(w), root) || stem(w) === wanted[0])));
+  return near >= 0 ? cut(near, 1) : "";
+}
+
 /** Share of the expected words that were said, in order. 1 means everything was there. */
 export function similarity(expected: string, said: string): number {
   const a = tokens(expected);

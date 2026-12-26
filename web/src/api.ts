@@ -1,4 +1,4 @@
-import type { Card, Examples, Grade, Lookup, Mode, PodcastFound, Progress, Resource, ResourceSummary, Session, SessionSummary, Settings, Status, Suggestion, Translation } from "../../shared/types.ts";
+import type { Card, Examples, Grade, Lookup, Mode, PodcastFound, Progress, Resource, ResourceSummary, Session, SessionSummary, Settings, Show, SourceNews, Status, Translation, WordKind } from "../../shared/types.ts";
 
 export class ApiError extends Error {
   code: string;
@@ -35,10 +35,13 @@ export const api = {
   saveKeys: (k: Record<string, string>) => send<Status>("PUT", "/keys", k),
   setup: (what: "speech" | "model") => send<Status>("POST", "/setup", { what }),
   voices: () => call<GoogleVoice[]>("/voices"),
-  suggestions: () => call<{ items: Suggestion[]; failed: string[] }>("/suggestions"),
+  news: (feed: string) => call<SourceNews>(`/news?feed=${encodeURIComponent(feed)}`),
+  /** Several podcasts can have the name he typed. Then they come back to choose from. */
+  follow: (query: string) => send<{ shows: Show[] | null; status: Status }>("POST", "/sources", { query }),
+  unfollow: (feed: string) => send<Status>("DELETE", "/sources", { feed }),
   resources: () => call<ResourceSummary[]>("/resources"),
   resource: (id: number) => call<Resource>(`/resources/${id}`),
-  add: (b: { url: string } | { text: string; title: string } | { audio: string; title: string; source: string }) => send<{ id: number }>("POST", "/resources", b),
+  add: (b: { url: string; title?: string; source?: string } | { text: string; title: string } | { audio: string; title: string; source: string }) => send<{ id: number }>("POST", "/resources", b),
   upload: (f: File) => call<{ id: number }>(`/resources/upload?name=${encodeURIComponent(f.name)}`, { method: "POST", body: f }),
   /** Takes a link from Apple Podcasts or Spotify, an RSS feed, or a name. */
   podcast: (q: string) => call<PodcastFound>(`/podcast?q=${encodeURIComponent(q)}`),
@@ -50,9 +53,14 @@ export const api = {
   translate: (text: string, context: string) => send<Translation>("POST", "/translate", { text, context }),
   due: () => call<Card[]>("/cards?due=1"),
   cards: () => call<Card[]>("/cards"),
-  addCard: (c: { kind: "word" | "mistake"; front: string; back: string; example?: string; exampleTranslation?: string; note?: string; resourceId?: number | null }) => send<{ id: number }>("POST", "/cards", c),
+  addCard: (c: { kind: "word" | "mistake"; front: string; back: string; example?: string; exampleTranslation?: string; note?: string; resourceId?: number | null; wordKind?: WordKind; article?: string; quote?: string; sentence?: string }) => send<Card>("POST", "/cards", c),
+  saveCard: (id: number, resourceId: number) => send("POST", `/cards/${id}/save`, { resourceId }),
+  translateCard: (id: number) => send("POST", `/cards/${id}/translate`),
+  /** Keeps a sentence that was just heard. Its translation follows. */
+  clip: (resourceId: number, text: string) => send<Card>("POST", `/resources/${resourceId}/clip`, { text }),
   review: (id: number, grade: Grade) => send<{ due: string; interval: number }>("POST", `/cards/${id}/review`, { grade }),
-  forget: (id: number) => send("DELETE", `/cards/${id}`),
+  /** With a lesson, only that lesson lets go of the word. */
+  forget: (id: number, resourceId?: number) => send("DELETE", `/cards/${id}${resourceId ? `?from=${resourceId}` : ""}`),
   listen: (pcm: Int16Array, expected: string, mistake: string) => call<Heard>(`/listen?expected=${encodeURIComponent(expected)}&mistake=${encodeURIComponent(mistake)}`, { method: "POST", body: pcm.buffer as ArrayBuffer }),
   startSession: (resourceId: number | null, mode: Mode) => send<{ id: number }>("POST", "/sessions", { resourceId, mode }),
   sessions: () => call<SessionSummary[]>("/sessions"),

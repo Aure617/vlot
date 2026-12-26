@@ -1,9 +1,13 @@
 import { z } from "zod";
-import { addCard, getResource, settings, updateResource } from "../db.ts";
+import { addCard, getResource, setTranslation, settings, translating, updateResource } from "../db.ts";
 import { askJson } from "../text/llm.ts";
 import { flawless } from "./feedback.ts";
 import { BELGIAN_DUTCH, NATIVE } from "./belgian.ts";
-import type { Examples, Translation } from "../../shared/types.ts";
+import { dictionaryForm, grammarOf, verbForms } from "./grammar.ts";
+import { quoteOf, tokens, usesTerm } from "./match.ts";
+import type { Examples, Lookup as Found, Translation } from "../../shared/types.ts";
+
+const Kind = z.enum(["noun", "verb", "adjective", "adverb", "expression", "other"]);
 
 const Lesson = z.object({
   title: z.string(),
@@ -11,6 +15,7 @@ const Lesson = z.object({
   level: z.enum(["A2", "B1", "B2", "C1"]),
   key_points: z.array(z.string()),
   words: z.array(z.object({
+    kind: Kind,
     term: z.string(),
     translation: z.string(),
     example: z.string(),
@@ -55,6 +60,7 @@ From the material, produce:
 - level: the difficulty of the text.
 - key_points: 5 or 6 facts or ideas from the material, in short Dutch sentences. They are used to check whether he retold everything important.
 - words: exactly 10 words or fixed expressions from the material that he will need to TALK about it. Choose words at or slightly above ${s.level} that are useful beyond this text. Prefer verbs, connectors and expressions over rare nouns. No names and no words that are identical in ${native}.
+  kind: what the word is. "expression" for a fixed combination of several words.
   term: dictionary form. Nouns with their article ("de staking"), verbs as infinitive ("aanwerven").
   translation: short, in ${native}.
   example: one short, natural spoken Dutch sentence using the term. Not copied from the text.
@@ -68,10 +74,12 @@ From the material, produce:
     if (model.provider === "ollama") await dropFlawed(data.words);
     const seen = new Set<string>();
     for (const w of data.words.slice(0, 12)) {
-      const term = w.term.trim();
-      if (!term || !w.translation.trim() || seen.has(term.toLowerCase())) continue;
+      const said = w.term.trim();
+      const grammar = grammarOf({ back: said, front: w.translation, wordKind: w.kind, sentence: r.text });
+      const term = dictionaryForm(said, w.kind, grammar.article);
+      if (!said || !w.translation.trim() || seen.has(term.toLowerCase())) continue;
       seen.add(term.toLowerCase());
-      addCard({ kind: "word", front: w.translation.trim(), back: term, example: w.example.trim(), exampleTranslation: w.example_translation.trim(), note: w.note.trim(), resourceId: id });
+      addCard({ kind: "word", front: w.translation.trim(), back: term, example: w.example.trim(), exampleTranslation: w.example_translation.trim(), note: w.note.trim(), resourceId: id, wordKind: w.kind, article: grammar.article ?? "", quote: findQuote(term, r.text) });
     }
     updateResource(id, {
       status: "ready", error: null, ...(r.title && r.kind !== "text" ? {} : { title: data.title }),
@@ -94,7 +102,7 @@ async function dropFlawed(list: { example: string; example_translation: string }
 
 const Lookup = z.object({
   /** Asked first, so the model settles what the word is before it writes the dictionary form. */
-  kind: z.enum(["noun", "verb", "adjective", "adverb", "expression", "other"]),
+  kind: Kind,
   term: z.string(), translation: z.string(), example: z.string(), example_translation: z.string(), note: z.string(),
 });
 
@@ -112,9 +120,9 @@ function remember<T>(key: unknown[], make: () => Promise<T>): Promise<T> {
 }
 
 /** Looks up a tapped word in its sentence, or a word he wants to say but only knows in his own language. */
-export const lookup = (query: string, sentence: string, direction: "from-dutch" | "to-dutch"): Promise<z.infer<typeof Lookup>> => remember(["lookup", query, sentence, direction], async () => {
+export const lookup = (query: string, sentence: string, direction: "from-dutch" | "to-dutch"): Promise<Found> => remember(["lookup", query, sentence, direction], async () => {
   const native = NATIVE[settings().native];
-  const { data, model } = await askJson(Lookup, {
+  const ask = (insist = "") => askJson(Lookup, {
     what: "lookup",
     maxTokens: 400,
     system: `You are a quick ${native}–Dutch dictionary for someone living in Belgium.
@@ -125,11 +133,50 @@ term: the Dutch dictionary form (nouns in the singular with their article, verbs
 translation: in ${native}, a few words at most.
 example: one short spoken Dutch sentence. example_translation: that sentence in ${native}.
 note: one very short tip in ${native}, or an empty string.`,
-    messages: [{ role: "user", content: sentence ? `Word: ${query}\nSentence: ${sentence}` : query }],
+    messages: [{ role: "user", content: `${sentence ? `Word: ${query}\nSentence: ${sentence}` : query}${insist}` }],
   });
+  let { data, model } = await ask();
+  // A small model sometimes explains the word next to it. Asked again, it either corrects itself or stands by its answer.
+  if (direction === "from-dutch" && !belongs(query, data.term)) ({ data, model } = await ask(`\nExplain only the word "${query}" itself, not another word of the sentence.`));
   if (model.provider === "ollama") await dropFlawed([data]);
-  return data;
+  const grammar = grammarOf({ back: data.term, front: data.translation, wordKind: data.kind, sentence });
+  return { ...data, grammar, term: dictionaryForm(data.term, data.kind, grammar.article) };
 });
+
+const PRESENT: Record<string, string> = { zijn: "ben bent is", hebben: "heb hebt heeft", kunnen: "kan kunt", mogen: "mag", willen: "wil wilt", zullen: "zal zult", goed: "beter best beste", veel: "meer meest meeste", weinig: "minder minst minste", graag: "liever liefst" };
+const PLURAL: Record<string, string> = { stad: "steden", lid: "leden", schip: "schepen", smid: "smeden", koe: "koeien", vlo: "vlooien" };
+/** Whether a dictionary form can really be the word that was tapped. */
+export function belongs(query: string, term: string): boolean {
+  const [word = ""] = tokens(query);
+  if (tokens(query).length > 1 || findQuote(term, query) || usesTerm(term, query)) return true;
+  const parts = tokens(term);
+  // Part of an expression, an irregular form, or half of a separable verb: "werft" and "aan" both belong to "aanwerven".
+  return parts.includes(word) || parts.some((p) => PRESENT[p]?.split(" ").includes(word)) || (verbForms(term)?.past ?? "").split(/[\s,/]+/).includes(word)
+    || parts.some((p) => (p.length > word.length + 2 && p.startsWith(word)) || (word.length > 2 && [0, 2, 3, 4, 5].some((n) => p.length - n > 2 && p.slice(n, n + 3) === word.slice(0, 3))));
+}
+
+/** The words of the text that belong to a dictionary form, so the place can be marked. */
+export function findQuote(term: string, text: string): string {
+  const verb = /^(de|het|een)\s/i.test(term) ? null : verbForms(term);
+  const word = tokens(term).at(-1) ?? "";
+  const forms = !verb ? [PLURAL[word] ?? "", `${word}eren`]
+    : [`${word.slice(0, -1)}t`, ...(PRESENT[word]?.split(" ") ?? []), ...verb.past.split(/[,/]/), ...verb.participle.replace(/heeft|is/g, "").split("/")].filter((f) => !f.trim().includes(" "));
+  return quoteOf(term, text, forms);
+}
+
+/** Fills in the translation of a sentence that was saved in passing, while the learner keeps listening. */
+export async function translateCard(id: number, text: string, context: string) {
+  if (translating.has(id)) return;
+  translating.add(id);
+  try {
+    setTranslation(id, (await translate(text, context)).translation);
+  } catch (e) {
+    // The sentence itself is safe. The screen offers to try again.
+    console.error("A saved sentence could not be translated:", e instanceof Error ? e.message : e);
+  } finally {
+    translating.delete(id);
+  }
+}
 
 const Pair = z.object({ dutch: z.string(), translation: z.string() });
 const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();

@@ -9,11 +9,13 @@ import { explain, setLang, t, type Key } from "./i18n.ts";
 import { AppContext, Icon, Loading, Problem } from "./ui.tsx";
 import { Home } from "./screens/Home.tsx";
 import { Lesson } from "./screens/Lesson.tsx";
+import { Library } from "./screens/Library.tsx";
 import { ProgressScreen } from "./screens/Progress.tsx";
 import { Review } from "./screens/Review.tsx";
 import { SessionScreen } from "./screens/Session.tsx";
 import { SettingsScreen } from "./screens/Settings.tsx";
 import { TalkScreen } from "./screens/Talk.tsx";
+import { Thesaurus } from "./screens/Thesaurus.tsx";
 import { Login, Welcome } from "./screens/Welcome.tsx";
 
 const path = () => location.hash.replace(/^#/, "").split("/").filter(Boolean);
@@ -69,8 +71,8 @@ function Shell() {
   if (!status.settings.onboarded) return <AppContext value={app}><Welcome /></AppContext>;
   if (a === "talk") return <AppContext value={app}><TalkScreen key={`${b}/${c}`} resourceId={Number(b) || null} mode={(c as Mode) || "chat"} /></AppContext>;
 
-  const tabs = [["", "today"], ["review", "review"], ["progress", "progress"], ["settings", "settings"]] as const;
-  const section = a === "review" || a === "progress" || a === "settings" ? a : a === "session" ? "progress" : "";
+  const tabs = [["", "today"], ["library", "library"], ["thesaurus", "thesaurus"], ["review", "review"], ["progress", "progress"], ["settings", "settings"]] as const;
+  const section = tabs.some(([to]) => to && to === a) ? a : a === "session" ? "progress" : a === "lesson" ? "library" : "";
   return (
     <AppContext value={app}>
       <a className="skip" href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus(); }}>{t("next")}</a>
@@ -78,7 +80,7 @@ function Shell() {
         <a className="brand" href="#/" aria-label="Vlot"><img src="/icon.svg" alt="" width="28" height="28" />Vlot</a>
         {tabs.map(([to, name]) => (
           <a key={name} href={`#/${to}`} aria-current={section === to ? "page" : undefined}>
-            <Icon name={name} /><span>{t(name as Key)}</span>
+            <Icon name={name} />{name === "thesaurus" ? <><span className="long">{t(name)}</span><span className="short">{t("thesaurus.short")}</span></> : <span>{t(name as Key)}</span>}
             {name === "review" && status.dueCards > 0 && <b className="count">{status.dueCards}</b>}
           </a>
         ))}
@@ -86,6 +88,8 @@ function Shell() {
       {error ? <div className="page"><Problem error={error} onRetry={refresh} /></div> : null}
       {a === "lesson" && b ? <Lesson key={b} id={Number(b)} tab={c} />
         : a === "session" && b ? <SessionScreen key={b} id={Number(b)} />
+        : a === "library" ? <Library />
+        : a === "thesaurus" ? <Thesaurus />
         : a === "review" ? <Review />
         : a === "progress" ? <ProgressScreen />
         : a === "settings" ? <SettingsScreen />

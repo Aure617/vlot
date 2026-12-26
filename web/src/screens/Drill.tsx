@@ -4,6 +4,7 @@ import { api, say, stopPlaying, type Heard } from "../api.ts";
 import { recordAnswer } from "../audio.ts";
 import { explain, t } from "../i18n.ts";
 import { Icon, SayButton, useApp } from "../ui.tsx";
+import { Term, VerbForms } from "../Words.tsx";
 
 export type SpokenState = { phase: "idle" | "opening" | "listening" | "checking"; level: number; heard: Heard | null; problem: string };
 
@@ -52,7 +53,7 @@ export const HeardWords = ({ words }: { words: Heard["words"] }) => (
 );
 
 /** Speaks through a pile of cards. A card said wrong comes back once before the end. */
-export function Drill({ cards, onDone, onProgress }: { cards: Card[]; onDone(): void; onProgress?: () => void }) {
+export function Drill({ cards, practice = false, onDone, onProgress }: { cards: Card[]; /** Drawn at random, so most of them were not due yet. */ practice?: boolean; onDone(): void; onProgress?: () => void }) {
   const [queue, setQueue] = useState(cards);
   const [at, setAt] = useState(0);
   const [first, setFirst] = useState(0);
@@ -70,7 +71,7 @@ export function Drill({ cards, onDone, onProgress }: { cards: Card[]; onDone(): 
   return (
     <div className="drill">
       <progress max={queue.length} value={at} aria-label={`${at} / ${queue.length}`} />
-      <One key={`${card.id}-${at}`} card={card} repeat={at >= total} onNext={(ok) => {
+      <One key={`${card.id}-${at}`} card={card} repeat={at >= total} practice={practice} onNext={(ok) => {
         if (at < total) {
           if (ok) setFirst((n) => n + 1);
           else setQueue((q) => [...q, card]);
@@ -82,7 +83,7 @@ export function Drill({ cards, onDone, onProgress }: { cards: Card[]; onDone(): 
   );
 }
 
-function One({ card, repeat, onNext }: { card: Card; repeat: boolean; onNext(ok: boolean): void }) {
+function One({ card, repeat, practice, onNext }: { card: Card; repeat: boolean; practice: boolean; onNext(ok: boolean): void }) {
   const { notify, status } = useApp();
   const [tries, setTries] = useState(0);
   const [shown, setShown] = useState(false);
@@ -105,7 +106,9 @@ function One({ card, repeat, onNext }: { card: Card; repeat: boolean; onNext(ok:
 
   const finish = async (grade: Grade) => {
     // A repeat at the end of the pile is practice only: the first answer already set the date.
-    if (!repeat) await api.review(card.id, grade).catch((e) => notify(explain(e)));
+    // Knowing a word again long before its date proves little, so a quiz only moves dates of words that were due or that he missed.
+    const early = practice && !(card.due && Date.parse(card.due) <= Date.now());
+    if (!repeat && !(early && grade !== "again")) await api.review(card.id, grade).catch((e) => notify(explain(e)));
     onNext(grade !== "again");
   };
   const reveal = () => {
@@ -126,7 +129,8 @@ function One({ card, repeat, onNext }: { card: Card; repeat: boolean; onNext(ok:
         {right && <p className="right"><Icon name="check" />{t("drill.right")}</p>}
         {shown && (
           <div className="answer">
-            <p className="back" lang="nl">{spoken.heard?.text && !right ? <HeardWords words={spoken.heard.words} /> : card.back} <SayButton text={card.back} quiet /></p>
+            <p className="back" lang="nl">{spoken.heard?.text && !right ? <HeardWords words={spoken.heard.words} /> : <Term back={card.back} grammar={card.grammar} />} <SayButton text={card.back} quiet /></p>
+            <VerbForms verb={card.grammar.verb} />
             {card.example && <p className="example"><span lang="nl">{card.example}</span><small>{card.exampleTranslation}</small></p>}
             {card.note && <p className="hint">{card.note}</p>}
             {!right && <p>{t("drill.sayIt")}</p>}

@@ -19,6 +19,10 @@ videos.changed0001 = videos.written0001;
 const info = after("--load-info-json");
 if (!info) {
   if (!args.includes("-J")) stop("nothing to do");
+  if (args.at(-1) === "https://www.youtube.com/@testzender" && args.includes("--flat-playlist")) {
+    console.log(JSON.stringify({ _type: "playlist", channel_id: "UCtestzender", channel: "Testzender", thumbnails: [{ id: "banner", url: "https://yt3.example/banner.jpg", width: 1060, height: 175 }, { id: "avatar_uncropped", url: "https://yt3.example/face.jpg" }] }));
+    process.exit(0);
+  }
   const id = /^https:\\/\\/www\\.youtube\\.com\\/watch\\?v=([\\w-]+)$/.exec(args.at(-1))?.[1];
   if (args.at(-2) !== "--") stop("the link must come after --");
   if (id === "private0001") stop("[youtube] private0001: Private video. Sign in if you've been granted access to this video");

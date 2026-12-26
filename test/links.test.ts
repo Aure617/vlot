@@ -74,7 +74,7 @@ test("when YouTube changes, the app fetches the newest tool and tries again", as
 test("podcasts are found by name, by Apple link and by Spotify link", async () => {
   const find = async (q: string) => (await app.call("GET", `/podcast?q=${encodeURIComponent(q)}`)).data as any;
   const byName = await find("testkwartier");
-  assert.deepEqual(byName, { kind: "shows", shows: [{ title: "Het Testkwartier", author: "Testkrant", feed: `${mock.url}/podcast.xml` }] });
+  assert.deepEqual(byName, { kind: "shows", shows: [{ title: "Het Testkwartier", author: "Testkrant", feed: `${mock.url}/podcast.xml`, image: null }] });
   assert.equal((await find(`${mock.url}/podcast.xml`)).episodes[0].title, "De trein, alweer te laat!");
   assert.equal((await find("bestaat niet")).error, "no-podcast");
   assert.equal((await find("https://podcasts.apple.com/be/podcast/het-testkwartier/id77")).kind, "show");
@@ -88,4 +88,38 @@ test("podcasts are found by name, by Apple link and by Spotify link", async () =
   const r = await app.until(`/resources/${data.id}`, (x) => x.status === "ready" || x.status === "error");
   assert.equal(r.status, "ready", r.error);
   assert.equal(r.hasMedia, true);
+});
+
+test("a site, a podcast or a channel is followed from whatever link he pastes", async () => {
+  await app.call("PUT", "/settings", { sources: [] });
+  const follow = async (query: string) => (await app.call("POST", "/sources", { query })).data as any;
+  const last = async (query: string) => (await follow(query)).status.settings.sources.at(-1);
+  assert.deepEqual(await last(`${mock.url}/site`), { kind: "news", title: "Testkrant", feed: `${mock.url}/feed.xml?a=1&b=2`, image: null });
+  const podcast = { kind: "podcast", title: "Het Testkwartier", feed: `${mock.url}/podcast.xml`, image: `${mock.url.replace("http:", "https:")}/show.jpg` };
+  assert.deepEqual(await last("https://podcasts.apple.com/be/podcast/het-testkwartier/id77?l=fr-FR"), podcast);
+  for (const same of [`${mock.url}/podcast.xml`, "https://podcasts.apple.com/be/podcast/x/id77?i=1001", "https://open.spotify.com/show/abc123"]) assert.equal((await follow(same)).status.settings.sources.length, 2, `${same} is the same podcast`);
+  assert.equal((await follow("testkwartier")).shows.length, 1, "a name brings a choice");
+  const channel = { kind: "youtube", title: "Testzender", feed: `${mock.url}/feeds/videos.xml?channel_id=UCtestzender`, image: "https://yt3.example/face.jpg" };
+  assert.deepEqual(await last("https://www.youtube.com/@testzender"), channel);
+  assert.equal((await follow("https://www.youtube.com/channel/UCtestzender/videos")).status.settings.sources.length, 3);
+  assert.equal((await follow(`${mock.url}/article`)).error, "not-a-source");
+  assert.equal((await follow("https://www.youtube.com/channel/UCunknown")).error, "yt-blocked");
+
+  const news = async (feed: string) => (await app.call("GET", `/news?feed=${encodeURIComponent(feed)}`)).data;
+  const [episode] = (await news(podcast.feed)).items;
+  assert.deepEqual([episode.audio, episode.duration], [`${mock.url}/episode.wav`, "250"], "an episode is its sound, not its web page");
+  const { items } = await news(channel.feed);
+  assert.deepEqual(items.map((i: any) => [i.title, i.url, i.image]), [["Met ondertitels", "https://www.youtube.com/watch?v=written0001", "https://i.ytimg.com/vi/written0001/hq.jpg"]], "shorts are left out");
+  const left = (await app.call("DELETE", "/sources", { feed: podcast.feed })).data.settings.sources;
+  assert.deepEqual(left.map((s: any) => s.kind), ["news", "youtube"]);
+});
+
+test("a transcript pasted from YouTube keeps its times", async () => {
+  const { data } = await app.call("POST", "/resources", { url: "https://youtu.be/blocked0001" });
+  await app.until(`/resources/${data.id}`, (r) => r.status === "error");
+  const text = Array.from({ length: 8 }, (_, i) => `0:${String(i * 7).padStart(2, "0")}\nDit is zin nummer ${i} van de video.`).join("\n");
+  await app.call("POST", `/resources/${data.id}/transcript`, { text });
+  const r = await app.until(`/resources/${data.id}`, (x) => x.status === "ready");
+  assert.deepEqual([r.segments[0].start, r.segments[1].start], [0, 14]);
+  assert.doesNotMatch(r.text, /\d:\d\d/);
 });

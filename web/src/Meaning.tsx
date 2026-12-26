@@ -1,9 +1,10 @@
 /** The card that opens on a tapped word or a highlighted passage. */
 import { useEffect, useState } from "react";
-import type { Examples, Lookup, Pair, Translation } from "../../shared/types.ts";
+import { MAX_SAVED, type Card, type Examples, type Lookup, type Pair, type Translation, type WordKind } from "../../shared/types.ts";
 import { api } from "./api.ts";
 import { explain, t } from "./i18n.ts";
-import { Icon, Loading, SayButton } from "./ui.tsx";
+import { Icon, Loading, SayButton, useApp } from "./ui.tsx";
+import { Term, VerbForms } from "./Words.tsx";
 
 export interface Asked {
   query: string;
@@ -12,6 +13,9 @@ export interface Asked {
   x: number;
   top: number;
   bottom: number;
+  /** Already saved: the word itself, or the sentence it stands in. */
+  card?: Card;
+  inside?: Card;
 }
 
 const wordsIn = (s: string) => s.split(/\s+/).filter(Boolean).length;
@@ -52,7 +56,9 @@ export function ExampleList({ term, translation }: { term: string; translation: 
   );
 }
 
-function AddButton({ front, back, resourceId, small, ...rest }: { front: string; back: string; resourceId: number; small?: boolean; example?: string; exampleTranslation?: string; note?: string }) {
+interface Here { resourceId: number; /** The lesson shows the new word at once. */ onSaved(): void }
+
+function AddButton({ front, back, resourceId, onSaved, small, ...rest }: Here & { front: string; back: string; small?: boolean; example?: string; exampleTranslation?: string; note?: string; wordKind?: WordKind; article?: "de" | "het" | ""; quote?: string; sentence?: string }) {
   const [state, setState] = useState<"" | "busy" | "done">("");
   const [error, setError] = useState<unknown>(null);
   const label = t(state === "done" ? "look.added" : "look.add");
@@ -63,6 +69,7 @@ function AddButton({ front, back, resourceId, small, ...rest }: { front: string;
         try {
           await api.addCard({ kind: "word", front, back, resourceId, ...rest });
           setState("done");
+          onSaved();
         } catch (e) {
           setError(e);
           setState("");
@@ -73,16 +80,18 @@ function AddButton({ front, back, resourceId, small, ...rest }: { front: string;
   );
 }
 
-function Word({ asked, resourceId }: { asked: Asked; resourceId: number }) {
+function Word({ asked, ...here }: Here & { asked: Asked }) {
   const { found, error } = useAnswer<Lookup>(() => api.lookup(asked.query, asked.context, "from-dutch"));
   return (
     <>
-      <p className="back" lang="nl">{found?.term ?? asked.query} <SayButton text={found?.term ?? asked.query} quiet /></p>
+      <p className="back">{found ? <Term back={found.term} grammar={found.grammar} /> : <span lang="nl">{asked.query}</span>} <SayButton text={found?.term ?? asked.query} quiet /></p>
       {error ? <p className="hint">{explain(error)}</p> : !found ? <Loading text={t("look.wait")} /> : (
         <>
           <p>{found.translation}</p>
+          <VerbForms verb={found.grammar.verb} />
           {found.note && <p className="hint">{found.note}</p>}
-          <AddButton front={found.translation} back={found.term} example={found.example} exampleTranslation={found.example_translation} note={found.note} resourceId={resourceId} />
+          <AddButton {...here} front={found.translation} back={found.term} example={found.example} exampleTranslation={found.example_translation} note={found.note}
+            wordKind={found.kind} article={found.grammar.article ?? ""} quote={asked.query} sentence={asked.context} />
           <ExampleList term={found.term} translation={found.translation} />
         </>
       )}
@@ -90,7 +99,7 @@ function Word({ asked, resourceId }: { asked: Asked; resourceId: number }) {
   );
 }
 
-function Passage({ asked, resourceId }: { asked: Asked; resourceId: number }) {
+function Passage({ asked, ...here }: Here & { asked: Asked }) {
   const { found, error } = useAnswer<Translation>(() => api.translate(asked.query, asked.context));
   const short = wordsIn(asked.query) <= 5;
   return (
@@ -99,11 +108,11 @@ function Passage({ asked, resourceId }: { asked: Asked; resourceId: number }) {
       {error ? <p className="hint">{explain(error)}</p> : !found ? <Loading text={t("look.translating")} /> : (
         <>
           <p>{found.translation}</p>
-          {wordsIn(asked.query) <= 15 && <AddButton front={found.translation} back={asked.query} resourceId={resourceId} />}
+          {asked.query.length <= MAX_SAVED && <AddButton {...here} front={found.translation} back={asked.query} quote={asked.query} sentence={asked.context} wordKind={short ? "expression" : "sentence"} />}
           {found.expressions.length > 0 && (
             <div className="examples">
               <h3>{t("look.keep")}</h3>
-              <ul className="pairs">{found.expressions.map((e) => <Expression key={e.dutch} e={e} resourceId={resourceId} />)}</ul>
+              <ul className="pairs">{found.expressions.map((e) => <Expression key={e.dutch} e={e} sentence={asked.query} {...here} />)}</ul>
             </div>
           )}
         </>
@@ -112,20 +121,38 @@ function Passage({ asked, resourceId }: { asked: Asked; resourceId: number }) {
   );
 }
 
-function Expression({ e, resourceId }: { e: Pair; resourceId: number }) {
+function Expression({ e, sentence, ...here }: Here & { e: Pair; sentence: string }) {
   const [open, setOpen] = useState(false);
   return (
     <li className="expression">
       <SayButton text={e.dutch} quiet />
       <p className="example"><span lang="nl">{e.dutch}</span><small>{e.translation}</small></p>
-      <AddButton small front={e.translation} back={e.dutch} resourceId={resourceId} />
+      <AddButton {...here} small front={e.translation} back={e.dutch} sentence={sentence} />
       <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>{t(open ? "look.less" : "look.more")}</button>
       {open && <ExampleList term={e.dutch} translation={e.translation} />}
     </li>
   );
 }
 
-export function Meaning({ asked, resourceId, onClose }: { asked: Asked; resourceId: number; onClose(): void }) {
+/** A word that is saved already: nothing to look up, nothing to save again. */
+function Saved({ card, resourceId, onSaved, onClose }: Here & { card: Card; onClose(): void }) {
+  const { notify } = useApp();
+  const [more, setMore] = useState(false);
+  const word = card.wordKind !== "sentence";
+  return (
+    <>
+      <p className={word ? "back" : "passage"}><Term back={card.back} grammar={card.grammar} /> <SayButton text={card.back} quiet /></p>
+      <p>{card.front || t("look.translating")}</p>
+      <VerbForms verb={card.grammar.verb} />
+      {card.note && <p className="hint">{card.note}</p>}
+      <p className="kept"><Icon name="check" />{t("look.saved")}
+        <button className="link" onClick={() => api.forget(card.id, resourceId).then(() => { onSaved(); onClose(); }, (e) => notify(explain(e)))}>{t("look.unsave")}</button></p>
+      {word && (more ? <ExampleList term={card.back} translation={card.front} /> : <button className="link" onClick={() => setMore(true)}>{t("look.more")}</button>)}
+    </>
+  );
+}
+
+export function Meaning({ asked, resourceId, onSaved, onClose }: Here & { asked: Asked; onClose(): void }) {
   useEffect(() => {
     const close = (e: KeyboardEvent) => e.key === "Escape" && onClose();
     window.addEventListener("keydown", close);
@@ -139,7 +166,9 @@ export function Meaning({ asked, resourceId, onClose }: { asked: Asked; resource
   return (
     <aside className="meaning" role="dialog" aria-label={asked.query} style={{ left, ...place }}>
       <button className="round" onClick={onClose} aria-label={t("close")}><Icon name="close" /></button>
-      {wordsIn(asked.query) > 1 ? <Passage asked={asked} resourceId={resourceId} /> : <Word asked={asked} resourceId={resourceId} />}
+      {asked.card ? <Saved card={asked.card} resourceId={resourceId} onSaved={onSaved} onClose={onClose} />
+        : wordsIn(asked.query) > 1 ? <Passage asked={asked} resourceId={resourceId} onSaved={onSaved} /> : <Word asked={asked} resourceId={resourceId} onSaved={onSaved} />}
+      {asked.inside && <p className="inside"><small>{t("look.inside")}</small>{asked.inside.front}</p>}
     </aside>
   );
 }

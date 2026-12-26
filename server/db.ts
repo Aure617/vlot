@@ -1,7 +1,9 @@
+import { existsSync } from "node:fs";
 import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import path from "node:path";
 import { config } from "./config.ts";
-import type { Card, CardKind, Feedback, Mode, EngineId, Prepared, Resource, ResourceKind, ResourceSummary, Segment, Session, SessionSummary, Settings, Turn } from "../shared/types.ts";
+import { dictionaryForm, grammarOf } from "./lesson/grammar.ts";
+import { MAX_SPOKEN_WORDS, type Card, type CardKind, type CardSource, type Feedback, type Mode, type EngineId, type Prepared, type Resource, type ResourceKind, type ResourceSummary, type Segment, type Session, type SessionSummary, type Settings, type Source, type Turn, type WordKind } from "../shared/types.ts";
 
 export const db = new DatabaseSync(path.join(config.dataDir, "vlot.db"));
 db.exec(`
@@ -32,6 +34,29 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS reviews (id INTEGER PRIMARY KEY, card_id INTEGER, grade TEXT NOT NULL, at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS spending (id INTEGER PRIMARY KEY, at TEXT NOT NULL, what TEXT NOT NULL, usd REAL NOT NULL);
 `);
+/* Version 2: words know what they are, who saved them, and every text they come from. */
+if ((db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version < 2) {
+  // Someone who already has lessons keeps an untouched copy of them.
+  const copy = path.join(config.dataDir, "vlot-before-upgrade.db");
+  if (!existsSync(copy) && db.prepare("SELECT 1 FROM resources UNION SELECT 1 FROM cards").get()) db.prepare("VACUUM INTO ?").run(copy);
+  db.exec(`
+  BEGIN;
+  ALTER TABLE cards ADD COLUMN word_kind TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cards ADD COLUMN article TEXT NOT NULL DEFAULT '';
+  ALTER TABLE cards ADD COLUMN saved INTEGER NOT NULL DEFAULT 0;
+  CREATE TABLE card_sources (
+    card_id INTEGER NOT NULL REFERENCES cards(id) ON DELETE CASCADE, resource_id INTEGER NOT NULL REFERENCES resources(id) ON DELETE CASCADE,
+    quote TEXT NOT NULL DEFAULT '', sentence TEXT NOT NULL DEFAULT '', suggested INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0, at TEXT NOT NULL,
+    PRIMARY KEY (card_id, resource_id)
+  );
+  CREATE INDEX card_sources_resource ON card_sources(resource_id);
+  -- Until now a word was due the moment the learner saved it, and it was saved on its own. A lesson adds several at once, without a date.
+  UPDATE cards SET saved = 1 WHERE kind = 'word' AND due IS NOT NULL AND (ABS(julianday(due) - julianday(created_at)) < 0.0007 OR NOT EXISTS (
+    SELECT 1 FROM cards o WHERE o.id != cards.id AND o.kind = 'word' AND o.resource_id IS cards.resource_id AND ABS(julianday(o.created_at) - julianday(cards.created_at)) < 0.00003));
+  INSERT INTO card_sources (card_id, resource_id, suggested, saved, at) SELECT id, resource_id, 1 - saved, saved, created_at FROM cards WHERE resource_id IS NOT NULL;
+  PRAGMA user_version = 2;
+  COMMIT;`);
+}
 // Anything still marked as running was cut off by a restart.
 db.exec(`UPDATE resources SET status = 'error', error = 'interrupted' WHERE status IN ('importing', 'preparing');
          UPDATE sessions SET status = 'empty' WHERE status = 'talking' AND turns = '[]';
@@ -51,17 +76,23 @@ export function dayOf(iso: string | Date): string {
 
 /* ---- Settings ---- */
 
-export const DEFAULT_FEEDS = ["https://www.vrt.be/vrtnws/nl.rss.articles.xml", "https://www.bruzz.be/rss.xml"];
+export const DEFAULT_SOURCES: Source[] = [
+  { kind: "news", title: "VRT NWS", feed: "https://www.vrt.be/vrtnws/nl.rss.articles.xml", image: null },
+  { kind: "news", title: "Bruzz", feed: "https://www.bruzz.be/rss.xml", image: null },
+];
 
 export const DEFAULTS: Settings = {
   onboarded: false, name: "", ui: "fr", native: "fr", level: "B1", engine: "auto", turnStyle: "tap", patience: 2,
   slowSpeech: false, captions: false, minutes: 10, geminiVoice: "", openaiVoice: "marin",
-  textProvider: "auto", textModel: "", feeds: DEFAULT_FEEDS,
+  textProvider: "auto", textModel: "", sources: DEFAULT_SOURCES,
 };
 
 export function settings(): Settings {
   const row = get("SELECT value FROM settings WHERE id = 1");
-  return { ...DEFAULTS, ...(row ? JSON.parse(row.value) : {}) };
+  const { feeds, ...saved } = (row ? JSON.parse(row.value) : {}) as Partial<Settings> & { feeds?: string[] };
+  // Sources used to be bare addresses. Their name and kind are looked up the first time they are read.
+  if (feeds && !saved.sources) saved.sources = feeds.map((feed) => DEFAULT_SOURCES.find((s) => s.feed === feed) ?? { kind: "news", title: "", feed, image: null });
+  return { ...DEFAULTS, ...saved };
 }
 
 export function saveSettings(patch: Partial<Settings>): Settings {
@@ -72,11 +103,12 @@ export function saveSettings(patch: Partial<Settings>): Settings {
 
 /* ---- Resources ---- */
 
-const RESOURCE = `SELECT r.*, (SELECT COUNT(*) FROM sessions s WHERE s.resource_id = r.id AND s.status = 'done') AS sessions FROM resources r`;
+const RESOURCE = `SELECT r.*, (SELECT COUNT(*) FROM sessions s WHERE s.resource_id = r.id AND s.status = 'done') AS sessions,
+  (SELECT COUNT(*) FROM card_sources l WHERE l.resource_id = r.id AND l.saved = 1) AS saves FROM resources r`;
 
 const summaryOf = (r: Row): ResourceSummary => ({
   id: r.id, kind: r.kind, title: r.title, source: r.source, url: r.url, status: r.status, error: r.error, progress: r.progress,
-  words: countWords(r.text), duration: r.duration, createdAt: r.created_at, sessions: r.sessions,
+  words: countWords(r.text), duration: r.duration, createdAt: r.created_at, sessions: r.sessions, saves: r.saves,
 });
 
 export const countWords = (text: string) => (text.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) ?? []).length;
@@ -89,7 +121,7 @@ export function getResource(id: number): Resource | null {
   return {
     ...summaryOf(r), text: r.text, segments: r.segments ? JSON.parse(r.segments) : null, youtubeId: r.youtube_id,
     hasMedia: Boolean(r.media), prepared: r.prepared ? JSON.parse(r.prepared) : null,
-    cards: all("SELECT * FROM cards WHERE resource_id = ? AND kind = 'word' ORDER BY id", id).map(cardOf),
+    cards: cardsOf(all("SELECT c.* FROM cards c JOIN card_sources l ON l.card_id = c.id WHERE l.resource_id = ? AND c.kind = 'word' ORDER BY l.saved DESC, l.at, c.id", id)),
   };
 }
 
@@ -120,40 +152,89 @@ export function updateResource(id: number, patch: Partial<{ title: string; sourc
 }
 
 export function deleteResource(id: number) {
-  // Words the learner is already studying stay in the review pile. The others go with the resource.
-  run("DELETE FROM cards WHERE resource_id = ? AND due IS NULL AND used = 0", id);
   run("DELETE FROM resources WHERE id = ?", id);
+  // Words the learner saved or is already studying stay. The others go when no text is left that suggested them.
+  run("DELETE FROM cards WHERE kind = 'word' AND saved = 0 AND due IS NULL AND used = 0 AND NOT EXISTS (SELECT 1 FROM card_sources l WHERE l.card_id = cards.id)");
 }
 
 /* ---- Cards ---- */
 
-const cardOf = (c: Row): Card => ({
-  id: c.id, kind: c.kind, front: c.front, back: c.back, example: c.example, exampleTranslation: c.example_translation, note: c.note,
-  resourceId: c.resource_id, due: c.due, interval: c.interval, reps: c.reps, lapses: c.lapses, used: c.used,
-});
+/** Cards whose translation is being made right now. */
+export const translating = new Set<number>();
 
-export type NewCard = { kind: CardKind; front: string; back: string; example?: string; exampleTranslation?: string; note?: string; resourceId?: number | null; sessionId?: number | null; due?: string | null };
-
-/** Adding a card that already exists returns the existing one, with its study history intact. */
-export function addCard(c: NewCard): number {
-  const same = get("SELECT id FROM cards WHERE kind = ? AND back = ? COLLATE NOCASE AND front = ? COLLATE NOCASE", c.kind, c.back, c.front);
-  if (same) {
-    if (c.due) run("UPDATE cards SET due = MIN(COALESCE(due, ?), ?) WHERE id = ?", c.due, c.due, same.id);
-    return same.id;
-  }
-  return Number(run(
-    "INSERT INTO cards (kind, front, back, example, example_translation, note, resource_id, session_id, due, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    c.kind, c.front, c.back, c.example ?? "", c.exampleTranslation ?? "", c.note ?? "", c.resourceId ?? null, c.sessionId ?? null, c.due ?? null, now(),
-  ).lastInsertRowid);
+function cardOf(c: Row, sources: CardSource[]): Card {
+  const grammar = c.kind === "word" ? grammarOf({ back: c.back, front: c.front, wordKind: c.word_kind, article: c.article, sentence: sources[0]?.sentence }) : { article: null, verb: null };
+  return {
+    // Words saved by an earlier version can carry a wrong article, even in front of a verb.
+    id: c.id, kind: c.kind, front: c.front, back: c.kind === "word" ? dictionaryForm(c.back, grammar.verb ? "verb" : c.word_kind, grammar.article) : c.back,
+    example: c.example, exampleTranslation: c.example_translation, note: c.note,
+    wordKind: c.word_kind, grammar, saved: Boolean(c.saved), pending: translating.has(c.id), sources, createdAt: c.created_at,
+    resourceId: c.resource_id, due: c.due, interval: c.interval, reps: c.reps, lapses: c.lapses, used: c.used,
+  };
 }
+
+function cardsOf(rows: Row[]): Card[] {
+  const links = new Map<number, CardSource[]>();
+  // One query for all of them: the word list can hold thousands.
+  for (const l of all(`SELECT l.*, r.title, r.source, r.kind FROM card_sources l JOIN resources r ON r.id = l.resource_id
+    WHERE l.card_id IN (SELECT value FROM json_each(?)) ORDER BY l.at`, JSON.stringify(rows.map((c) => c.id)))) {
+    const list = links.get(l.card_id) ?? [];
+    list.push({ id: l.resource_id, title: l.title, source: l.source, kind: l.kind, quote: l.quote, sentence: l.sentence, saved: Boolean(l.saved) });
+    links.set(l.card_id, list);
+  }
+  return rows.map((c) => cardOf(c, links.get(c.id) ?? []));
+}
+
+export type NewCard = {
+  kind: CardKind; front: string; back: string; example?: string; exampleTranslation?: string; note?: string; resourceId?: number | null; sessionId?: number | null; due?: string | null;
+  wordKind?: WordKind; article?: string; quote?: string; sentence?: string; /** The learner saved it himself. */ saved?: boolean;
+};
+
+/** Adding a card that already exists keeps its study history and only notes the new text it was found in. */
+export function addCard(c: NewCard): number {
+  // The same word with another meaning is another card. "syndicat" and "le syndicat" are not, nor is a sentence still waiting for its translation.
+  const meaning = (s: string) => s.toLowerCase().replace(/^(le |la |les |l['’]|un |une |the |an? |to |s['’]|se )/, "").trim();
+  const same = all("SELECT id, front, EXISTS (SELECT 1 FROM card_sources l WHERE l.card_id = cards.id AND l.resource_id = ?) AS here FROM cards WHERE kind = ? AND back = ? COLLATE NOCASE", c.resourceId ?? 0, c.kind, c.back)
+    .find((x) => meaning(x.front) === meaning(c.front) || (c.kind === "word" && (!x.front || !c.front || x.here)));
+  const id = same ? (same.id as number) : Number(run(
+    "INSERT INTO cards (kind, front, back, example, example_translation, note, resource_id, session_id, due, created_at, word_kind, article) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    c.kind, c.front, c.back, c.example ?? "", c.exampleTranslation ?? "", c.note ?? "", c.resourceId ?? null, c.sessionId ?? null, c.due ?? null, now(), c.wordKind ?? "", c.article ?? "",
+  ).lastInsertRowid);
+  if (same) {
+    if (c.due) run("UPDATE cards SET due = MIN(COALESCE(due, ?), ?) WHERE id = ?", c.due, c.due, id);
+    run("UPDATE cards SET front = CASE WHEN front = '' THEN ? ELSE front END, word_kind = CASE WHEN word_kind = '' THEN ? ELSE word_kind END, article = CASE WHEN article = '' THEN ? ELSE article END WHERE id = ?", c.front, c.wordKind ?? "", c.article ?? "", id);
+  }
+  if (c.saved) run("UPDATE cards SET saved = 1 WHERE id = ?", id);
+  if (c.resourceId) {
+    run(`INSERT INTO card_sources (card_id, resource_id, quote, sentence, suggested, saved, at) VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (card_id, resource_id) DO UPDATE SET saved = MAX(saved, excluded.saved), suggested = MAX(suggested, excluded.suggested),
+      quote = CASE WHEN excluded.quote = '' THEN quote ELSE excluded.quote END, sentence = CASE WHEN excluded.sentence = '' THEN sentence ELSE excluded.sentence END,
+      at = CASE WHEN excluded.saved > saved THEN excluded.at ELSE at END`,
+    id, c.resourceId, c.quote ?? "", c.sentence ?? "", c.saved ? 0 : 1, c.saved ? 1 : 0, now());
+  }
+  return id;
+}
+
+/** Takes a word back out of one text. It stays when it was saved elsewhere, and a word of the lesson becomes a suggestion again. */
+export function unsave(id: number, resourceId: number) {
+  run("DELETE FROM card_sources WHERE card_id = ? AND resource_id = ? AND suggested = 0", id, resourceId);
+  run("UPDATE card_sources SET saved = 0 WHERE card_id = ? AND resource_id = ?", id, resourceId);
+  if (get("SELECT 1 FROM card_sources WHERE card_id = ? AND saved = 1", id)) return;
+  if (!get("SELECT 1 FROM card_sources WHERE card_id = ?", id)) return void deleteCard(id);
+  run("UPDATE cards SET saved = 0, due = CASE WHEN reps = 0 AND lapses = 0 THEN NULL ELSE due END WHERE id = ?", id);
+}
+export const setTranslation = (id: number, front: string, note = "") => run("UPDATE cards SET front = ?, note = CASE WHEN note = '' THEN ? ELSE note END WHERE id = ?", front, note, id);
+
+/** Fair to ask aloud: translated, and short enough to say in one go. */
+export const askable = (c: Card) => c.front !== "" && countWords(c.back) <= MAX_SPOKEN_WORDS;
 
 export const getCard = (id: number) => {
   const c = get("SELECT * FROM cards WHERE id = ?", id);
-  return c ? { ...cardOf(c), ease: c.ease as number } : null;
+  return c ? { ...cardsOf([c])[0]!, ease: c.ease as number } : null;
 };
-export const dueCards = (limit = 200) => all("SELECT * FROM cards WHERE due IS NOT NULL AND due <= ? ORDER BY kind = 'word', due LIMIT ?", now(), limit).map(cardOf);
-export const countDue = () => get("SELECT COUNT(*) AS n FROM cards WHERE due IS NOT NULL AND due <= ?", now())!.n as number;
-export const allCards = () => all("SELECT * FROM cards WHERE due IS NOT NULL OR used > 0 ORDER BY created_at DESC, id DESC").map(cardOf);
+export const dueCards = (limit = 200) => cardsOf(all("SELECT * FROM cards WHERE due IS NOT NULL AND due <= ? AND front != '' ORDER BY kind = 'word', due LIMIT ?", now(), limit));
+export const countDue = () => get("SELECT COUNT(*) AS n FROM cards WHERE due IS NOT NULL AND due <= ? AND front != ''", now())!.n as number;
+export const allCards = () => cardsOf(all("SELECT * FROM cards ORDER BY created_at DESC, id DESC"));
 export const deleteCard = (id: number) => run("DELETE FROM cards WHERE id = ?", id);
 export const scheduleCard = (id: number, s: { due: string; interval: number; ease: number; reps: number; lapses: number }) =>
   run("UPDATE cards SET due = ?, interval = ?, ease = ?, reps = ?, lapses = ? WHERE id = ?", s.due, s.interval, s.ease, s.reps, s.lapses, id);
@@ -163,7 +244,7 @@ export const addReview = (cardId: number, grade: string) => run("INSERT INTO rev
 
 /** Older words and mistakes worth bringing back in the next conversation, most fragile first. */
 export const fragileCards = (kind: CardKind, limit: number, notFrom: number | null) =>
-  all("SELECT * FROM cards WHERE kind = ? AND due IS NOT NULL AND interval < 21 AND (? IS NULL OR resource_id IS NULL OR resource_id != ?) ORDER BY lapses DESC, due LIMIT ?", kind, notFrom, notFrom, limit).map(cardOf);
+  cardsOf(all("SELECT * FROM cards WHERE kind = ? AND due IS NOT NULL AND front != '' AND interval < 21 AND NOT EXISTS (SELECT 1 FROM card_sources l WHERE l.card_id = cards.id AND l.resource_id = ?) ORDER BY lapses DESC, due LIMIT ?", kind, notFrom ?? 0, limit));
 
 /* ---- Sessions ---- */
 

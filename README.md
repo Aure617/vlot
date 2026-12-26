@@ -2,7 +2,9 @@
 
 Vlot gets someone speaking Dutch again. He reads an article, watches a video or listens to a podcast, practises its words aloud, then talks about it with Nathalie, an AI partner from Ghent. Afterwards he sees his mistakes, repeats the corrected sentences aloud, and the ones he missed come back later.
 
-He picks his own material: a link to an article, a YouTube video, an Apple Podcasts or Spotify episode, the name of a podcast, pasted text, an audio or video file, or a suggestion from the Belgian news.
+He picks his own material: a link to an article, a YouTube video, an Apple Podcasts or Spotify episode, the name of a podcast, pasted text, an audio or video file, or something new from the news sites, podcasts and YouTube channels he follows.
+
+What he saves stays marked in the text and goes into a searchable thesaurus with its article (de or het), its verb forms and its sources, ready for a random quiz. While listening, one key keeps the last few seconds.
 
 ## Start on a Mac
 
@@ -71,6 +73,7 @@ The app refuses to start without `APP_PASSWORD` when other devices can reach it.
 
 - His recordings stay on the computer that runs the app and are deleted after 14 days. Nathalie is not recorded.
 - With an online voice, his speech goes to Google or OpenAI. With an online text model, the transcript and the passages he translates go to that provider.
+- Vlot fetches the news of the sources he follows directly from those sites. The browser loads their pictures without saying where it came from.
 - The name of a podcast he searches for goes to Apple's podcast directory. YouTube links go to YouTube.
 - Keys are stored in `data/keys.json`, readable only by the user, and are never sent to the browser.
 - To back up or move everything, copy the `data` folder.
@@ -81,8 +84,8 @@ Node 24 runs the TypeScript directly. `npm run dev` starts the server, `npm run 
 
 | Folder | Contents |
 |---|---|
-| `server/import` | Articles, news feeds, videos, podcasts, audio files |
-| `server/lesson` | Lesson preparation, Nathalie's instructions, corrections, spaced repetition |
+| `server/import` | Articles, followed sources, videos, podcasts, audio files |
+| `server/lesson` | Lesson preparation, Dutch grammar tables, Nathalie's instructions, corrections, spaced repetition |
 | `server/speech` | Local and online speech recognition and voices |
 | `server/voice` | The four conversation engines and the session around them |
 | `web/src` | The interface, in French, English and Dutch |
@@ -104,5 +107,9 @@ npm run build && npm run test:e2e
 **How speech is recognised.** Whisper turbo listens to the learner with its language fixed to Dutch, because models that guess the language write a foreign accent down as English or French. Before that, the app removes low rumble and evens out the volume. Parakeet, which is much faster, handles podcasts and gives spoken words a first hearing.
 
 **How videos are read.** YouTube has no official way to get the text of a video, and its terms restrict automated access. The app uses [yt-dlp](https://github.com/yt-dlp/yt-dlp), which it downloads from the official releases when the first video is added, checks against the published checksum, and renews when YouTube changes. Dutch captions written by a person come first, then the app's own transcription of the sound, then YouTube's automatic captions. The sound is deleted straight after. YouTube often refuses servers, so videos work best on a computer at home; pasting the transcript always works.
+
+**How "de" or "het" and verb forms are decided.** From tables and spelling rules in `server/lesson/grammar.ts`, because small models get these wrong. When the rules don't settle a noun, the app looks at the article in the text itself, and only then at the model's answer. A verb that isn't in the table of irregular verbs is shown as regular.
+
+**How the app knows the time in a YouTube video.** It exchanges plain messages with YouTube's own player, so no YouTube script runs inside the app.
 
 **How corrections work.** The model only rewrites his sentences with the smallest possible changes. Plain code compares the two versions, drops rewrites that go too far, and explains the most common rules itself (verb position, de/het, hebben/zijn, prepositions). In our tests this made even the small local model usable, where asking it to list and explain mistakes did not.

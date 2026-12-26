@@ -1,24 +1,21 @@
-import { useEffect, useRef, useState } from "react";
-import type { Episode, PodcastFound, ResourceSummary, Suggestion } from "../../../shared/types.ts";
+import { useMemo, useRef, useState } from "react";
+import type { Episode, PodcastFound } from "../../../shared/types.ts";
 import { api } from "../api.ts";
-import { explain, t, type Key } from "../i18n.ts";
-import { clock, go, Icon, Loading, longDate, Page, Problem, shortDate, useApp, useLoad } from "../ui.tsx";
+import { t, type Key } from "../i18n.ts";
+import { News } from "../News.tsx";
+import { clock, go, Icon, longDate, Page, Problem, shortDate, useApp } from "../ui.tsx";
+import { kindIcon } from "../Words.tsx";
+import { sizeOf, State, useLibrary } from "./Library.tsx";
 
 const countWords = (s: string) => (s.match(/[\p{L}\p{N}][\p{L}\p{N}'’-]*/gu) ?? []).length;
 const isLink = (s: string) => /^https?:\/\/\S+$/i.test(s.trim());
 
+const RECENT = 4;
+
 export function Home() {
   const { status } = useApp();
-  const list = useLoad(api.resources, []);
-  const news = useLoad(api.suggestions, []);
-  const busy = list.data?.some((r) => r.status === "importing" || r.status === "preparing");
-  useEffect(() => {
-    if (!busy) return;
-    const timer = setInterval(() => void list.reload(), 2000);
-    return () => clearInterval(timer);
-  }, [busy, list.reload]);
-  const known = new Set(list.data?.map((r) => r.url));
-
+  const list = useLibrary();
+  const known = useMemo(() => new Map(list.data?.map((r) => [r.url ?? "", r])), [list.data]);
   return (
     <Page>
       <header className="hello">
@@ -35,62 +32,21 @@ export function Home() {
       </div>
       {list.error ? <Problem error={list.error} onRetry={list.reload} /> : null}
       {list.data && list.data.length > 0 && (
-        <section><h2>{t("mine.title")}</h2><ul className="rows">{list.data.map((r) => <Mine key={r.id} r={r} onChange={list.reload} />)}</ul></section>
+        <section>
+          <div className="section-head"><h2>{t("mine.title")}</h2><a href="#/library">{t("mine.all", { n: list.data.length })}</a></div>
+          <ul className="rows">{list.data.slice(0, RECENT).map((r) => (
+            <li key={r.id} className="mine">
+              <a className="row" href={`#/lesson/${r.id}`}>
+                <Icon name={kindIcon(r.kind)} />
+                <span className="row-main"><strong lang="nl">{r.title}</strong><small>{r.status === "ready" ? [r.source || t(`kind.${r.kind}` as Key), sizeOf(r), r.sessions ? t("talked", { n: r.sessions }) : ""].filter(Boolean).join(" · ") : <State r={r} />}</small></span>
+                <Icon name="more" />
+              </a>
+            </li>
+          ))}</ul>
+        </section>
       )}
-      <section>
-        <h2>{t("news.title")}</h2>
-        {!news.data && !news.error && <Loading />}
-        {news.error ? <Problem error={news.error} onRetry={news.reload} /> : null}
-        {news.data && news.data.failed.length > 0 && <p className="hint">{t("news.failed")}</p>}
-        {news.data?.items.length === 0 && <p className="hint">{t("news.none")}</p>}
-        <ul className="news">{news.data?.items.filter((s) => !known.has(s.url)).slice(0, 9).map((s) => <News key={s.url} s={s} />)}</ul>
-      </section>
+      <News known={known} />
     </Page>
-  );
-}
-
-function News({ s }: { s: Suggestion }) {
-  const { notify } = useApp();
-  const [busy, setBusy] = useState(false);
-  const [broken, setBroken] = useState(false);
-  return (
-    <li>
-      <button className="story" disabled={busy} onClick={async () => {
-        setBusy(true);
-        try {
-          go(`/lesson/${(await api.add({ url: s.url })).id}`);
-        } catch (e) {
-          notify(explain(e));
-          setBusy(false);
-        }
-      }}>
-        {s.image && !broken && <img src={s.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setBroken(true)} />}
-        <strong lang="nl">{s.title}</strong>
-        <small>{s.source}{s.date ? ` · ${shortDate(s.date)}` : ""}</small>
-      </button>
-    </li>
-  );
-}
-
-function Mine({ r, onChange }: { r: ResourceSummary; onChange(): void }) {
-  const busy = r.status === "importing" || r.status === "preparing";
-  const { notify } = useApp();
-  const state = r.status === "preparing" ? t("st.preparing")
-    : r.status === "importing" ? (r.progress > 0.02 ? t("st.transcribing", { n: Math.round(r.progress * 100) }) : t("st.importing"))
-    : r.status === "error" ? t("st.error")
-    : [r.source || t(`kind.${r.kind}` as Key), r.duration ? clock(r.duration) : t("words", { n: r.words }), r.sessions ? t("talked", { n: r.sessions }) : ""].filter(Boolean).join(" · ");
-  return (
-    <li className="mine">
-      <a className="row" href={`#/lesson/${r.id}`}>
-        <span className="row-main"><strong lang="nl">{r.title}</strong><small className={r.status === "error" ? "warn" : ""}>{busy && <span className="pulse" aria-hidden="true" />}{state}</small></span>
-        <Icon name="more" />
-      </a>
-      <button className="round" aria-label={`${t("remove")}: ${r.title}`} title={t("remove")} onClick={async () => {
-        if (!confirm(`${t("remove")} : ${r.title} ?`)) return;
-        await api.remove(r.id).catch((e) => notify(explain(e)));
-        onChange();
-      }}><Icon name="trash" /></button>
-    </li>
   );
 }
 

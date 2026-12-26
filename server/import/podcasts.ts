@@ -6,7 +6,7 @@ import type { Episode, PodcastFound } from "../../shared/types.ts";
 
 interface AppleItem {
   wrapperType?: string; kind?: string; collectionId?: number; collectionName?: string; artistName?: string; feedUrl?: string;
-  trackId?: number; trackName?: string; episodeUrl?: string; releaseDate?: string; trackTimeMillis?: number; shortDescription?: string;
+  artworkUrl100?: string; trackId?: number; trackName?: string; episodeUrl?: string; releaseDate?: string; trackTimeMillis?: number; shortDescription?: string;
 }
 
 async function apple(what: "search" | "lookup", params: Record<string, string>): Promise<AppleItem[]> {
@@ -22,15 +22,15 @@ const searchEpisodes = async (name: string) => (await apple("search", { media: "
 
 const asShows = (list: AppleItem[]): PodcastFound => {
   if (!list.length) throw new ImportError("no-podcast");
-  return { kind: "shows", shows: list.map((s) => ({ title: s.collectionName!, author: s.artistName ?? "", feed: s.feedUrl! })) };
+  return { kind: "shows", shows: list.map((s) => ({ title: s.collectionName!, author: s.artistName ?? "", feed: s.feedUrl!, image: s.artworkUrl100 ?? null })) };
 };
 const asEpisode = (e: AppleItem): PodcastFound => {
   const episode: Episode = { title: e.trackName!, url: e.episodeUrl!, date: e.releaseDate ?? null, duration: e.trackTimeMillis ? String(Math.round(e.trackTimeMillis / 1000)) : "", summary: e.shortDescription ?? "" };
   return { kind: "episode", show: e.collectionName ?? "", episode };
 };
-const asFeed = async (feed: string): Promise<PodcastFound> => ({ kind: "show", ...(await episodes(feed)) });
+const asFeed = async (feed: string): Promise<PodcastFound> => ({ kind: "show", feed, ...(await episodes(feed)) });
 
-const plain = (s = "") => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+export const plain = (s = "") => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
 async function fromApple(url: URL): Promise<PodcastFound> {
   const show = /\/id(\d+)/.exec(url.pathname)?.[1];

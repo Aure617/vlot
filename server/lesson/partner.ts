@@ -56,7 +56,8 @@ export function partnerPrompt({ settings: s, mode, resource: r, oldWords, oldMis
     }
   }
 
-  const words = [...(r?.cards ?? []), ...oldWords].slice(0, compact ? 10 : 18).map((c) => c.back);
+  // Saved sentences are for reading. Only words and short expressions can be drawn into a conversation.
+  const words = [...(r?.cards ?? []), ...oldWords].filter((c) => c.back.split(" ").length <= 6).slice(0, compact ? 10 : 18).map((c) => c.back);
   if (words.length) {
     lines.push("", `Hij oefent deze woorden: ${words.join("; ")}.`, "Stel vragen waarbij hij ze nodig heeft, maar zeg niet dat hij ze moet gebruiken en gebruik ze zelf zo weinig mogelijk vóór hem.");
   }

@@ -3,6 +3,7 @@ import type { EngineId, Settings, TextProviderId, UiLang } from "../../../shared
 import { api, type GoogleVoice } from "../api.ts";
 import { explain, lang, t, type Key } from "../i18n.ts";
 import { Icon, Page, useApp } from "../ui.tsx";
+import { Sources } from "../Sources.tsx";
 import { LevelField, NativeField } from "./Welcome.tsx";
 
 const PROVIDER: Record<TextProviderId, string> = { openrouter: "OpenRouter", anthropic: "Anthropic", gemini: "Google", openai: "OpenAI", ollama: "Ollama" };
@@ -89,8 +90,8 @@ export function SettingsScreen() {
       </section>
 
       <section className="stack">
-        <h2>{t("news.title")}</h2>
-        <Feeds value={s.feeds} onSave={(feeds) => save({ feeds })} />
+        <h2>{t("set.sources")}</h2>
+        <Sources />
       </section>
     </Page>
   );
@@ -172,7 +173,3 @@ function Text({ label, value, onSave }: { label: string; value: string; onSave(v
   return <label className="field"><span>{label}</span><input value={v} maxLength={120} onChange={(e) => setV(e.target.value)} onBlur={() => v !== value && onSave(v)} onKeyDown={(e) => e.key === "Enter" && e.currentTarget.blur()} /></label>;
 }
 
-function Feeds({ value, onSave }: { value: string[]; onSave(v: string[]): void }) {
-  const [v, setV] = useState(value.join("\n"));
-  return <label className="field"><span>{t("set.feeds")}</span><textarea rows={4} spellCheck={false} value={v} onChange={(e) => setV(e.target.value)} onBlur={() => { const list = v.split(/\s+/).filter(Boolean); if (list.join() !== value.join()) onSave(list); }} /></label>;
-}

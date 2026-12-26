@@ -12,7 +12,9 @@ export const go = (path: string) => {
 };
 
 const PATHS = {
-  plus: "M12 5v14M5 12h14",
+  plus: "M12 5v14M5 12h14", search: "M11 5a6 6 0 1 0 0 12a6 6 0 0 0 0-12zM15.5 15.5L20 20", keep: "M7 4h10v16l-5-4-5 4z",
+  article: "M6 4h12v16H6zM9 8.5h6M9 12h6M9 15.5h4", podcast: "M12 10.5a1.8 1.8 0 1 0 0 3.6a1.8 1.8 0 0 0 0-3.6zM12 14.5V20M8 16a5.5 5.5 0 1 1 8 0M5.5 18.5a9 9 0 1 1 13 0", video: "M4 6h16v12H4zM10.5 9.5v5l4-2.5z",
+  library: "M5 4v16M9 4v16M13 4.5l5.5 15M5 4h4M5 20h4", thesaurus: "M5 5.5A1.5 1.5 0 0 1 6.5 4H19v13H6.5A1.5 1.5 0 0 0 5 18.5zM5 18.5A1.5 1.5 0 0 0 6.5 20H19v-3M9 8h6",
   back: "M15 5l-7 7 7 7", close: "M6 6l12 12M18 6L6 18", play: "M8 5.5v13l10.5-6.5z", mic: "M12 4a3 3 0 0 0-3 3v4a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v3",
   check: "M5 12.5l4.5 4.5L19 7.5", today: "M4 11l8-7 8 7v8a1 1 0 0 1-1 1h-4v-6H9v6H5a1 1 0 0 1-1-1z", review: "M4 12a8 8 0 0 1 14-5.3L20 9M20 4v5h-5M20 12a8 8 0 0 1-14 5.3L4 15M4 20v-5h5",
   progress: "M5 20v-6M12 20V5M19 20v-9", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", trash: "M5 7h14M10 4h4M7 7l1 13h8l1-13", file: "M12 16V5M7.5 9.5L12 5l4.5 4.5M5 19h14", stop: "M7 7h10v10H7z", more: "M9 5l7 7-7 7",
@@ -93,6 +95,7 @@ export const modeName = (m: Mode) => t(`mode.${m}` as Key);
 export const mistakeKind = (k: string) => t((k === "article" ? "kind.articleWord" : `kind.${["word-order", "verb", "preposition", "vocabulary", "pronoun"].includes(k) ? k : "other"}`) as Key);
 const locale = () => ({ fr: "fr-BE", en: "en-GB", nl: "nl-BE" })[lang()];
 export const shortDate = (iso: string) => new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString(locale(), { day: "numeric", month: "short" });
+export const longDay = (iso: string) => new Date(iso).toLocaleDateString(locale(), { day: "numeric", month: "short", year: "numeric" });
 export const longDate = (d = new Date()) => d.toLocaleDateString(locale(), { weekday: "long", day: "numeric", month: "long" });
 
 export const SessionRow = ({ s }: { s: SessionSummary }) => (
@@ -105,9 +108,9 @@ export const SessionRow = ({ s }: { s: SessionSummary }) => (
   </li>
 );
 
-export function Page({ title, back, children, actions }: { title?: ReactNode; back?: string; children: ReactNode; actions?: ReactNode }) {
+export function Page({ title, back, children, actions, size = "" }: { title?: ReactNode; back?: string; size?: "" | "broad" | "wide"; children: ReactNode; actions?: ReactNode }) {
   return (
-    <main className="page" id="main" tabIndex={-1}>
+    <main className={`page ${size}`} id="main" tabIndex={-1}>
       {(title || back) && (
         <header className="page-head">
           {back && <a className="round" href={back} aria-label={t("back")}><Icon name="back" /></a>}

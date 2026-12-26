@@ -59,6 +59,8 @@ function watch(page: Page) {
   page.on("console", (m) => m.type() === "error" && problems.push(m.text()));
   page.on("pageerror", (e) => problems.push(String(e)));
 }
+/** The mock has no secure address, and the app only shows pictures from secure ones. */
+const withPictures = (context: BrowserContext) => context.route(/\/show\.jpg$/, (r) => r.fulfill({ contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="#f4b400"/></svg>' }));
 const shot = (page: Page, name: string) => page.screenshot({ path: path.join(out, `${name}.png`), fullPage: true });
 const phase = (page: Page, name: string, timeout = 30_000) => page.waitForSelector(`.talk.is-${name}`, { timeout });
 
@@ -72,10 +74,22 @@ const app = await startApp({
 const chrome = await browser();
 let failed: unknown;
 try {
-  await app.call("PUT", "/settings", { feeds: [`${mock.url}/feed.xml`] });
+  await app.call("PUT", "/settings", { sources: [{ kind: "news", title: "Testkrant", feed: `${mock.url}/feed.xml`, image: null }] });
   const context = await chrome.newContext({ viewport: { width: 1200, height: 860 }, locale: "fr-BE", colorScheme: "light" });
   await useVoice(context, mic.file);
-  await context.route("https://www.youtube-nocookie.com/**", (r) => r.fulfill({ contentType: "text/html", body: "<body style='background:#222;color:#fff'>YouTube</body>" }));
+  await withPictures(context);
+  // Stands in for YouTube's player. It answers the same messages as the real one, or none at all.
+  let playerAnswers = false;
+  await context.route("https://www.youtube-nocookie.com/**", (r) => r.fulfill({ contentType: "text/html", body: `<body style='background:#222;color:#fff'>YouTube${playerAnswers ? `<script>
+    let time = 0, timer;
+    addEventListener("message", (e) => {
+      const m = JSON.parse(e.data);
+      if (m.func === "seekTo") time = m.args[0];
+      if (m.func === "playVideo") timer ??= setInterval(() => { time += 0.25; tell(); }, 250);
+      if (m.event === "listening") tell();
+    });
+    const tell = () => parent.postMessage(JSON.stringify({ event: "infoDelivery", info: { currentTime: time } }), "*");
+  </script>` : ""}</body>` }));
   const page = await context.newPage();
   watch(page);
 
@@ -107,13 +121,29 @@ try {
   await page.locator(".text [data-w]", { hasText: "vertraging" }).first().click();
   await page.getByText("le syndicat", { exact: true }).waitFor();
   await shot(page, "02c-video");
+  playerAnswers = true;
+  await page.reload();
+  const keep = page.getByRole("button", { name: "Garder les 10 dernières secondes" });
+  assert.equal(await keep.isDisabled(), true, "nothing was heard yet");
+  await page.getByRole("button", { name: "Afficher le texte" }).click();
+  await page.waitForTimeout(600);
+  await page.locator(".stamp").first().click();
+  await page.waitForFunction(() => !document.querySelector<HTMLButtonElement>(".clip .btn")!.disabled);
+  assert.doesNotMatch((await page.locator("iframe.video").getAttribute("src"))!, /start=/, "a player that answers is steered, not reloaded");
+  await page.waitForTimeout(1200);
+  await page.keyboard.press("s");
+  await page.locator(".text mark").first().waitFor();
+  await page.locator(".pane .means", { hasText: "Les syndicats demandent plus de personnel." }).waitFor();
+  await shot(page, "02e-clip");
+  step("what was just heard in a video is kept with one key, marked and translated");
   await page.goto(`${app.base}/#/`);
   await add.fill("https://youtu.be/blocked0001");
   await page.getByRole("button", { name: "Ajouter", exact: true }).click();
   await page.getByText("YouTube ne répond pas sur cet ordinateur.").waitFor();
   await page.getByPlaceholder("Collez la transcription ici").waitFor();
   await shot(page, "02d-video-blocked");
-  // Every lesson of the mock teaches the same words, and the app never adds a word twice.
+  // The next lesson starts from an empty library.
+  for (const c of (await app.call("GET", "/cards")).data) await app.call("DELETE", `/cards/${c.id}`);
   for (const r of (await app.call("GET", "/resources")).data) await app.call("DELETE", `/resources/${r.id}`);
   await page.goto(`${app.base}/#/`);
   step("a YouTube link gives the video, its text and its words");
@@ -129,7 +159,28 @@ try {
   await page.getByRole("button", { name: "Ajouter à mes mots" }).click();
   await page.getByRole("button", { name: "Ajouté" }).waitFor();
   await page.keyboard.press("Escape");
-  step("article imported, a word looked up with examples and saved");
+  const marked = page.locator(".text mark", { hasText: "vakbonden" }).first();
+  await marked.waitFor();
+  await marked.hover();
+  await page.locator(".tip", { hasText: "le syndicat" }).waitFor();
+  await page.locator(".pane li.lit", { hasText: "vakbond" }).waitFor();
+  assert.equal(await page.locator(".pane .word-more").count(), 0, "examples stay folded");
+  const pane = (await page.locator(".pane").boundingBox())!;
+  const text = (await page.locator(".text").boundingBox())!;
+  assert.ok(pane.x >= text.x + text.width, "the saved words stand to the right of the text");
+  await shot(page, "03a-saved");
+  await marked.click();
+  await page.getByText("Déjà dans vos mots").waitFor();
+  await page.keyboard.press("Escape");
+  const height = async () => (await page.locator(".text").boundingBox())!.height;
+  const before = await height();
+  for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Texte plus petit" }).click();
+  assert.ok((await height()) < before * 0.8, "smaller text takes less room");
+  await page.reload();
+  await page.locator(".text mark").first().waitFor();
+  assert.ok((await height()) < before * 0.8, "the size is remembered");
+  for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Texte plus grand" }).click();
+  step("article imported, a word looked up, saved, marked in the text and listed beside it");
 
   // Dragging from the middle of one word to the middle of another takes both words whole.
   const line = page.locator(".text p").first().locator("[data-w]");
@@ -150,8 +201,11 @@ try {
 
   await page.getByText("Passer aux mots").click();
   await page.getByText("S'entraîner à voix haute").waitFor();
-  await page.getByRole("button", { name: "Voir des exemples" }).first().click();
+  assert.equal(await page.getByRole("button", { name: "Voir des exemples" }).count(), 0, "all folded at first");
+  await page.locator(".word-main").first().click();
+  await page.getByRole("button", { name: "Voir des exemples" }).click();
   await page.getByText("Ben jij lid van een vakbond?").waitFor();
+  await page.getByText("wierf aan, wierven aan").waitFor();
   await shot(page, "04-words");
   await page.getByText("S'entraîner à voix haute").click();
   await page.getByRole("button", { name: "Répondre" }).click();
@@ -325,13 +379,62 @@ try {
   await page.goto(`${app.base}/#/progress`);
   await page.getByText("minutes de parole").waitFor();
   await shot(page, "11-progress");
+  await app.call("POST", "/cards", { kind: "mistake", front: "ik heb gegaan", back: "ik ben gegaan" });
   await page.goto(`${app.base}/#/review`);
   await page.getByRole("button", { name: /Commencer/ }).waitFor();
   await page.locator("summary").first().click();
   await shot(page, "12-review");
+  await page.goto(`${app.base}/#/library`);
+  const row = page.locator(".library tbody tr", { hasText: "Meer treinen in het weekend" });
+  await row.waitFor();
+  assert.match(await row.innerText(), /Testkrant[\s\S]*Article[\s\S]*déc\. 2026[\s\S]*1/);
+  await shot(page, "14-library");
+  await page.goto(`${app.base}/#/thesaurus`);
+  await page.locator(".wordlist li").first().waitFor();
+  assert.equal(await page.locator(".wordlist li").count(), 1, "only what he saved himself");
+  await page.getByText("Montrer aussi les").click();
+  await page.getByLabel("Trier par").selectOption("dutch");
+  const listed = await page.locator(".wordlist strong").allInnerTexts();
+  assert.deepEqual(listed, [...listed].sort((a, b) => a.localeCompare(b, "nl")));
+  assert.ok(listed.length >= 5);
+  await shot(page, "15-thesaurus");
+  await page.getByLabel("Afficher").selectOption("irregular");
+  assert.deepEqual(await page.locator(".wordlist strong").allInnerTexts(), ["aanwerven"]);
+  await page.getByLabel("Afficher").selectOption("");
+  await page.getByPlaceholder("Chercher un mot ou un texte").fill("syndicat");
+  assert.deepEqual(await page.locator(".wordlist strong").allInnerTexts(), ["vakbond"]);
+  assert.match(await page.locator(".from").first().innerText(), /Meer treinen in het weekend/);
+  await page.getByLabel("Nombre de mots").fill("3");
+  await page.getByRole("button", { name: "Lancer le quiz" }).click();
+  for (let i = 0; i < 6 && !(await page.getByText("du premier coup").count()); i++) {
+    await page.getByRole("button", { name: "Voir la réponse" }).click();
+    await page.getByRole("button", { name: "Suivant" }).click();
+    await page.waitForTimeout(150);
+  }
+  assert.match(await page.locator(".drill.end").innerText(), /3/);
+  await page.getByRole("button", { name: "Terminé" }).click();
+  await page.locator(".wordlist li").first().waitFor();
+  step("library, thesaurus with search, filters and a random quiz");
+
   await page.goto(`${app.base}/#/settings`);
   await page.getByText("Clés API").waitFor();
+  await page.getByLabel("Suivre une source").fill("testkwartier");
+  await page.locator(".sources ~ form").getByRole("button", { name: "Ajouter" }).click();
+  await page.getByRole("button", { name: "Het Testkwartier" }).click();
+  await page.locator(".sources li", { hasText: "Podcast" }).waitFor();
   await shot(page, "13-settings");
+  await page.goto(`${app.base}/#/`);
+  const podcast = page.locator(".block", { hasText: "Het Testkwartier" });
+  await podcast.locator(".story", { hasText: "Écouter" }).waitFor();
+  assert.match(await page.locator(".block", { hasText: "Testkrant" }).innerText(), /dans vos supports/);
+  await shot(page, "16-home");
+  await podcast.locator(".story").click();
+  await page.waitForURL(/lesson/);
+  const opened = (await app.call("GET", "/resources")).data[0];
+  assert.deepEqual([opened.kind, opened.source], ["audio", "Het Testkwartier"], "a podcast is imported as sound");
+  step("a followed podcast opens as an episode from the first page");
+
+  await page.goto(`${app.base}/#/settings`);
   await page.getByLabel("Langue de l'application").selectOption("nl");
   await page.getByRole("heading", { name: "Instellingen" }).waitFor();
   await page.getByLabel("Taal van de app").selectOption("fr");
@@ -339,12 +442,14 @@ try {
 
   const phone = await chrome.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true, isMobile: true, colorScheme: "dark" });
   await useVoice(phone, mic.file);
+  await withPictures(phone);
   const small = await phone.newPage();
   watch(small);
-  for (const [route, wait, name] of [["", "Quel sujet", "m1-home"], ["lesson/1/read", "Passer aux mots", "m2-read"], ["lesson/1/words", "S'entraîner", "m3-words"], ["lesson/1/talk", "Raconter", "m4-choose"], ["session/1", "Votre conversation", "m5-feedback"], ["progress", "minutes de parole", "m6-progress"], ["settings", "Clés API", "m7-settings"]] as const) {
+  for (const [route, wait, name] of [["", "Quel sujet", "m1-home"], ["lesson/1/read", "Passer aux mots", "m2-read"], ["lesson/1/words", "S'entraîner", "m3-words"], ["lesson/1/talk", "Raconter", "m4-choose"], ["session/1", "Votre conversation", "m5-feedback"], ["library", "Trier par", "m9-library"], ["thesaurus", "Quiz au hasard", "m10-thesaurus"], ["progress", "minutes de parole", "m6-progress"], ["settings", "Clés API", "m7-settings"]] as const) {
     await small.goto(`${app.base}/#/${route}`);
     await small.getByText(wait).first().waitFor();
-    const wide = await small.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+    // A phone widens its view to fit what sticks out, so the width is compared with the real screen.
+    const wide = await small.evaluate(() => document.documentElement.scrollWidth) - 390;
     assert.ok(wide <= 0, `${name} scrolls sideways by ${wide}px`);
     await small.waitForTimeout(250);
     await shot(small, name);

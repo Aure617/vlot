@@ -12,14 +12,14 @@ import { z } from "zod";
 import { checkToken, COOKIE, needsPassword, sameSite, token, tryLogin } from "./auth.ts";
 import { apiKey, config, KEY_NAMES, root, setApiKey, type KeyName } from "./config.ts";
 import * as db from "./db.ts";
-import { suggestions } from "./import/feeds.ts";
 import { addTranscript, fromAudioLink, fromLink, fromText, listen, watch } from "./import/index.ts";
 import { mediaType, saveStream } from "./import/media.ts";
 import { ImportError } from "./import/net.ts";
 import { findPodcast } from "./import/podcasts.ts";
+import { follow, news, unfollow } from "./import/sources.ts";
 import { analyse } from "./lesson/feedback.ts";
 import { compare, judge } from "./lesson/match.ts";
-import { examples, lookup, prepare, translate } from "./lesson/prepare.ts";
+import { examples, findQuote, lookup, prepare, translate, translateCard } from "./lesson/prepare.ts";
 import { next } from "./lesson/srs.ts";
 import { progress } from "./progress.ts";
 import { pcmOf, wav } from "./speech/audio.ts";
@@ -32,7 +32,7 @@ import { engines } from "./voice/engine.ts";
 import { geminiVoices, ProviderError } from "./voice/gemini.ts";
 import { deleteOldRecordings, slice } from "./voice/recording.ts";
 import { endAll, paidSecondsLeft, Talk } from "./voice/talk.ts";
-import { MAX_PASSAGE, type EngineId, type Status } from "../shared/types.ts";
+import { MAX_PASSAGE, MAX_SAVED, MAX_SPOKEN_WORDS, type EngineId, type Status } from "../shared/types.ts";
 
 const loopback = ["127.0.0.1", "::1", "localhost"].includes(config.host);
 if (!loopback && !needsPassword()) {
@@ -115,7 +115,7 @@ const SettingsPatch = z.object({
   turnStyle: z.enum(["tap", "auto"]), patience: z.number().min(0.6).max(5), slowSpeech: z.boolean(), captions: z.boolean(),
   minutes: z.number().int().min(3).max(30), geminiVoice: z.string().max(80), openaiVoice: z.string().max(80),
   textProvider: z.enum(["auto", "anthropic", "openrouter", "gemini", "openai", "ollama"]), textModel: z.string().trim().max(120),
-  feeds: z.array(z.url({ protocol: /^https?$/ })).max(12),
+  sources: z.array(z.object({ kind: z.enum(["news", "podcast", "youtube"]), title: z.string().max(200), feed: z.url({ protocol: /^https?$/ }), image: z.url({ protocol: /^https?$/ }).nullable() })).max(20),
 }).partial();
 api.put("/settings", limit(20_000), async (c) => {
   db.saveSettings(SettingsPatch.parse(await c.req.json()) as Partial<ReturnType<typeof db.settings>>);
@@ -134,15 +134,26 @@ api.get("/voices", async (c) => c.json(apiKey("gemini") ? await geminiVoices() :
 
 /* ---- Material ---- */
 
-api.get("/suggestions", async (c) => c.json(await suggestions(db.settings().feeds)));
+api.get("/news", async (c) => {
+  const found = await news(z.string().max(2000).parse(c.req.query("feed")));
+  return found ? c.json(found) : missing(c);
+});
+api.post("/sources", limit(5000), async (c) => {
+  const shows = await follow(z.object({ query: z.string().trim().min(2).max(2000) }).parse(await c.req.json()).query);
+  return c.json({ shows, status: await status() });
+});
+api.delete("/sources", limit(5000), async (c) => {
+  unfollow(z.object({ feed: z.string().max(2000) }).parse(await c.req.json()).feed);
+  return c.json(await status());
+});
 api.get("/resources", (c) => c.json(db.listResources()));
 api.post("/resources", limit(3_000_000), async (c) => {
   const b = z.union([
-    z.object({ url: z.string().trim().max(2000) }),
+    z.object({ url: z.string().trim().max(2000), title: z.string().max(300).optional(), source: z.string().max(200).optional() }),
     z.object({ text: z.string().max(400_000), title: z.string().max(300).default("") }),
     z.object({ audio: z.string().max(2000), title: z.string().max(300), source: z.string().max(200) }),
   ]).parse(await c.req.json());
-  if ("url" in b) return c.json({ id: db.findByUrl(b.url) ?? (await fromLink(b.url)) });
+  if ("url" in b) return c.json({ id: db.findByUrl(b.url) ?? (await fromLink(b.url, b.title, b.source)) });
   if ("audio" in b) return c.json({ id: db.findByUrl(b.audio) ?? fromAudioLink(b.audio, b.title, b.source) });
   return c.json({ id: fromText(b.title, b.text) });
 });
@@ -228,12 +239,43 @@ api.post("/translate", limit(10_000), async (c) => {
   return c.json(await translate(b.text, b.context));
 });
 api.get("/cards", (c) => c.json(c.req.query("due") ? db.dueCards() : db.allCards()));
-api.post("/cards", limit(10_000), async (c) => {
+/** Long sentences are kept to read again, not to be asked aloud. */
+const dueNow = (text: string) => (db.countWords(text) <= MAX_SPOKEN_WORDS ? db.now() : null);
+const Short = z.string().trim().max(500).default("");
+api.post("/cards", limit(20_000), async (c) => {
   const b = z.object({
-    kind: z.enum(["word", "mistake"]), front: z.string().trim().min(1).max(500), back: z.string().trim().min(1).max(500), example: z.string().max(500).default(""),
-    exampleTranslation: z.string().max(500).default(""), note: z.string().max(500).default(""), resourceId: z.number().nullable().default(null),
+    kind: z.enum(["word", "mistake"]), front: z.string().trim().min(1).max(1000), back: z.string().trim().min(1).max(MAX_SAVED), example: Short, exampleTranslation: Short, note: Short,
+    resourceId: z.number().nullable().default(null), wordKind: z.enum(["noun", "verb", "adjective", "adverb", "expression", "sentence", "other", ""]).default(""), article: z.enum(["de", "het", ""]).default(""),
+    quote: Short, sentence: z.string().trim().max(2000).default(""),
   }).parse(await c.req.json());
-  return c.json({ id: db.addCard({ ...b, due: db.now() }) });
+  const from = b.resourceId ? db.getResource(b.resourceId) : null;
+  const quote = b.quote || (from && b.kind === "word" ? findQuote(b.back, b.sentence) || findQuote(b.back, from.text) : "");
+  const id = db.addCard({ ...b, resourceId: from?.id ?? null, quote, saved: b.kind === "word", due: dueNow(b.back) });
+  return c.json(db.getCard(id));
+});
+/** Saves a word that the lesson suggested. */
+api.post("/cards/:id/save", limit(500), async (c) => {
+  const card = db.getCard(idOf(c));
+  const { resourceId } = z.object({ resourceId: z.number().int() }).parse(await c.req.json());
+  const from = db.getResource(resourceId);
+  if (!card || !from) return missing(c);
+  db.addCard({ kind: "word", front: card.front, back: card.back, resourceId, saved: true, due: db.now(), quote: findQuote(card.back, from.text) });
+  return c.json({ id: card.id });
+});
+/** Keeps what was just said in a podcast or video. The translation follows by itself. */
+api.post("/resources/:id/clip", limit(10_000), async (c) => {
+  const r = db.getResource(idOf(c));
+  if (!r) return missing(c);
+  const text = z.object({ text: z.string().trim().min(1).max(MAX_SAVED) }).parse(await c.req.json()).text;
+  const id = db.addCard({ kind: "word", wordKind: "sentence", front: "", back: text, quote: text, resourceId: r.id, saved: true, due: dueNow(text) });
+  if (!db.getCard(id)!.front) void translateCard(id, text, "");
+  return c.json(db.getCard(id));
+});
+api.post("/cards/:id/translate", (c) => {
+  const card = db.getCard(idOf(c));
+  if (!card) return missing(c);
+  if (!card.front) void translateCard(card.id, card.back, "");
+  return c.json({ id: card.id });
 });
 api.post("/cards/:id/review", limit(500), async (c) => {
   const card = db.getCard(idOf(c));
@@ -245,7 +287,10 @@ api.post("/cards/:id/review", limit(500), async (c) => {
   return c.json({ due: state.due, interval: state.interval });
 });
 api.delete("/cards/:id", (c) => {
-  db.deleteCard(idOf(c));
+  // Inside a lesson only that lesson lets go of the word.
+  const from = z.coerce.number().int().positive().optional().parse(c.req.query("from"));
+  if (from) db.unsave(idOf(c), from);
+  else db.deleteCard(idOf(c));
   return c.json({ ok: true });
 });
 

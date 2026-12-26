@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cleanTranscript, youtubeId } from "../server/import/article.ts";
+import { cleanTranscript, timedLines, youtubeId } from "../server/import/article.ts";
+import { articleByRule, articleInText, grammarOf, verbForms } from "../server/lesson/grammar.ts";
+import { belongs, findQuote } from "../server/lesson/prepare.ts";
+import { findMarks, lastWords, timesOf } from "../web/src/marks.ts";
 import { captionsOf, readCaptions, whyNot } from "../server/import/youtube.ts";
 import { paragraphs } from "../server/import/index.ts";
 import { next } from "../server/lesson/srs.ts";
@@ -128,4 +131,58 @@ test("a failed video gets the right explanation", () => {
   assert.equal(whyNot("ERROR: Unable to download webpage: <urlopen error [Errno 8] nodename nor servname provided>"), "yt-blocked");
   assert.equal(whyNot("ERROR: [youtube] x: Video unavailable. This video is not available"), "yt-closed");
   assert.equal(whyNot("ERROR: Requested format is not available"), "yt-failed", "that is a problem of the tool, not of the video");
+});
+
+test("de or het comes from rules that are right, or not at all", () => {
+  const words = {
+    de: "vakbond regering belasting universiteit politie gemeente prijs vergadering afspraak bevolking werknemer rechtbank economie woning luchthaven brug ziekte school tentoonstelling krant uitzending verantwoordelijkheid oorlog temperatuur boom gezondheid ploeg verpleger brandweer uitputtingsslag koning vertraging",
+    het: "verslag jaarverslag onderzoek probleem familiebedrijf ziekenhuis klimaatakkoord beleid minimumloon verkeer ongeval wetsvoorstel gesprek verkiezingsprogramma kind stadhuis museum kantoor stemrecht geld begrotingstekort drinkwater afval milieu dorp platteland station onderwijs meisje huisje percentage begin einde seizoen personeel toerisme parket regime",
+  };
+  for (const [article, list] of Object.entries(words)) for (const w of list.split(" ")) assert.ok([article, null].includes(articleByRule(w)), `${article} ${w}`);
+  assert.equal(articleByRule("de minister van het onderwijs"), "de", "the first noun decides");
+  assert.equal(articleInText("rapport", "Volgens het nieuwe rapport is dat zo."), "het");
+  assert.equal(articleInText("huizen", "de huizen en het dak"), "de");
+  assert.equal(grammarOf({ back: "de bedrijf", wordKind: "noun" }).article, "het", "a wrong article from the model is corrected");
+  assert.equal(grammarOf({ back: "snel", front: "rapide", wordKind: "adjective" }).article, null);
+});
+
+test("verbs show whether they are regular, and their forms when they are not", () => {
+  const forms = (v: string) => { const f = verbForms(v)!; return f.regular ? "regular" : `${f.past} | ${f.participle}`; };
+  assert.equal(forms("werken"), "regular");
+  assert.equal(forms("gaan"), "ging, gingen | is gegaan");
+  assert.equal(forms("aankomen"), "kwam aan, kwamen aan | is aangekomen");
+  assert.equal(forms("begrijpen"), "begreep, begrepen | begrepen");
+  assert.equal(forms("onderzoeken"), "onderzocht, onderzochten | onderzocht");
+  assert.equal(forms("deelnemen aan"), "nam deel, namen deel | deelgenomen");
+  assert.equal(forms("een beslissing nemen"), "nam, namen | genomen");
+  assert.equal(forms("zich vergissen"), "regular");
+  assert.equal(forms("uitleggen"), "regular");
+});
+
+test("a dictionary form is found back in the text, and a wrong one is noticed", () => {
+  assert.equal(findQuote("de vrijwilliger", "Zij bieden de vrijwilligers een maaltijd aan."), "vrijwilligers");
+  assert.equal(findQuote("begrijpen", "Ik begreep het niet."), "begreep");
+  assert.equal(findQuote("in het kader van", "Dat is in het kader van het plan."), "in het kader van");
+  for (const [q, t] of [["werft", "aanwerven"], ["is", "zijn"], ["kinderen", "het kind"], ["steden", "de stad"], ["doet", "doen"], ["huizen", "het huis"]] as const) assert.ok(belongs(q, t), `${q}: ${t}`);
+  for (const [q, t] of [["Dat", "doen"], ["voor", "het eten"], ["een", "de maaltijd"]] as const) assert.ok(!belongs(q, t), `${q}: ${t}`);
+});
+
+test("saved words and sentences are marked wherever they stand", () => {
+  const card = (id: number, back: string, quote = "") => ({ id, back, sources: [{ id: 1, quote }] }) as any;
+  const words = "Het bedrijf werft mensen aan. Een groot bedrijf , zegt men.".split(" ");
+  assert.deepEqual(findMarks(words, [card(7, "het bedrijf", "bedrijf"), card(8, "x", "groot bedrijf, zegt"), card(9, "de koe", "koe")], 1), [{ card: 7, from: 1, to: 1 }, { card: 8, from: 6, to: 9 }, { card: 7, from: 7, to: 7 }]);
+});
+
+test("the last seconds heard become whole sentences", () => {
+  const segments = paragraphs([{ start: 0, end: 4, text: "Dit is de eerste zin." }, { start: 4, end: 10, text: "Daarna volgt de tweede zin over treinen." }, { start: 10, end: 14, text: "En dan komt de derde." }]);
+  const words = segments.flatMap((s) => s.text.split(" "));
+  const times = timesOf(segments);
+  assert.equal(times.length, words.length);
+  assert.equal(times[5], 4, "each breath keeps its own time");
+  assert.equal(lastWords(words, times, 9, 3, 500), "Daarna volgt de tweede zin over treinen.");
+  assert.equal(lastWords(words, times, 12, 5, 500), "Daarna volgt de tweede zin over treinen. En dan komt de derde.");
+  assert.ok(lastWords(words, times, 12, 12, 30).length <= 30);
+  assert.equal(lastWords(words, [], 5, 5, 500), "");
+  assert.deepEqual(timedLines("Een.\n\nOm 10:30 uur.\n\nDrie."), []);
+  assert.deepEqual(timedLines("0:01\nHallo\n0:04 welkom\n1:02:03\ntot straks").map((s) => [s.start, s.end, s.text]), [[1, 4, "Hallo"], [4, 3723, "welkom"], [3723, 3728, "tot straks"]]);
 });
